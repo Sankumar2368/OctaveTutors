@@ -28,6 +28,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,11 +67,17 @@ import java.util.TimeZone
 fun HomeworkManagementScreen(
     account: UserAccount,
     state: OctaveDashboardState,
-    viewModel: OctaveViewModel
+    viewModel: OctaveViewModel,
+    initialFilter: String? = null
 ) {
     val role = account.roleEnum
     var search by remember { mutableStateOf("") }
-    var statusFilter by remember { mutableStateOf("ALL") }
+    var statusFilter by remember { mutableStateOf(initialFilter ?: "ALL") }
+    LaunchedEffect(initialFilter) {
+        if (!initialFilter.isNullOrBlank()) {
+            statusFilter = initialFilter
+        }
+    }
     var showCreateDialog by remember { mutableStateOf(false) }
     var submitTarget by remember { mutableStateOf<Homework?>(null) }
     var reviewTarget by remember { mutableStateOf<Homework?>(null) }

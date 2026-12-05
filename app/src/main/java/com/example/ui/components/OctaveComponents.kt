@@ -19,6 +19,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
@@ -49,9 +52,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import com.example.data.model.StudentHourBalance
+import com.example.data.model.UserRole
+import com.example.data.model.formatMinutesAsHours
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.OctaveAmber
 import com.example.ui.theme.OctaveAmberBg
@@ -65,6 +74,8 @@ import com.example.ui.theme.OctaveSky
 import com.example.ui.theme.OctaveSkyBg
 import com.example.ui.theme.OctaveViolet100
 import com.example.ui.theme.OctaveViolet600
+
+private val VerifiedTeacherBlue = Color(0xFF1D9BF0)
 
 @Composable
 fun OctaveCard(
@@ -97,9 +108,10 @@ fun KpiMetricCard(
     icon: ImageVector,
     accentColor: Color = MaterialTheme.colorScheme.primary,
     subtitle: String? = null,
+    onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    OctaveCard(modifier = modifier) {
+    OctaveCard(modifier = modifier, onClick = onClick) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -129,11 +141,25 @@ fun KpiMetricCard(
             }
         }
         Spacer(Modifier.height(10.dp))
-        Text(
-            text = value,
-            style = MaterialTheme.typography.displayMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-            color = MaterialTheme.colorScheme.onSurface
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Bottom
+        ) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.displayMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            if (onClick != null) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                    contentDescription = "Open $label",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
         if (!subtitle.isNullOrBlank()) {
             Spacer(Modifier.height(4.dp))
             Text(
@@ -147,6 +173,110 @@ fun KpiMetricCard(
     }
 }
 
+/**
+ * Displays a verified symbol next to approved accounts:
+ * - Approved Teacher: Blue Tick (Verified by Admin)
+ * - Approved Student: Distinct Emerald Medallion Badge (NOT a blue tick)
+ */
+@Composable
+fun VerifiedRoleBadge(
+    role: UserRole,
+    status: String = "ACTIVE",
+    modifier: Modifier = Modifier
+) {
+    if (status != "ACTIVE") return
+    when (role) {
+        UserRole.TEACHER -> {
+            Icon(
+                imageVector = Icons.Filled.Verified,
+                contentDescription = "Verified Teacher (Approved by Admin)",
+                tint = VerifiedTeacherBlue,
+                modifier = modifier.size(18.dp)
+            )
+        }
+        UserRole.STUDENT -> {
+            Icon(
+                imageVector = Icons.Filled.WorkspacePremium,
+                contentDescription = "Verified Student",
+                tint = OctaveEmerald,
+                modifier = modifier.size(18.dp)
+            )
+        }
+        UserRole.ADMIN -> Unit
+    }
+}
+
+@Composable
+fun StudentHoursSummaryStrip(
+    balance: StudentHourBalance?,
+    modifier: Modifier = Modifier
+) {
+    val credited = balance?.creditedMinutes ?: 0L
+    val utilized = balance?.scheduledMinutes ?: 0L
+    val remaining = (credited - utilized).coerceAtLeast(0L)
+    val remColor = if (remaining > 0L) OctaveEmerald else OctaveAmber
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            HourStatItem("Enrolled", formatMinutesAsHours(credited), MaterialTheme.colorScheme.onSurface)
+            HourStatItem("Utilized", formatMinutesAsHours(utilized), OctaveSky)
+            HourStatItem("Remaining", formatMinutesAsHours(remaining), remColor)
+        }
+    }
+}
+
+@Composable
+private fun HourStatItem(label: String, value: String, valueColor: Color) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleSmall.copy(
+                fontFamily = JetBrainsMonoFontFamily,
+                fontWeight = FontWeight.Bold
+            ),
+            color = valueColor
+        )
+    }
+}
+
+@Composable
+fun OctaveLoveFooter(
+    darkSurface: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val textColor = if (darkSurface) Color.White.copy(alpha = 0.72f) else MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = buildAnnotatedString {
+                append("Made with ")
+                withStyle(SpanStyle(color = OctaveRose, fontWeight = FontWeight.Bold)) {
+                    append("♥")
+                }
+                append(" Sandeep Kumar 2027")
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = textColor
+        )
+    }
+}
+
 @Composable
 fun StatusPill(
     text: String,
@@ -154,9 +284,9 @@ fun StatusPill(
     modifier: Modifier = Modifier
 ) {
     val (bg, fg) = when (tone.uppercase()) {
-        "ACTIVE", "COMPLETED", "PRESENT", "READY", "CONNECTED", "APPROVED", "EXCELLENT", "SENT" ->
+        "ACTIVE", "COMPLETED", "PRESENT", "READY", "CONNECTED", "APPROVED", "EXCELLENT", "SENT", "RESOLVED" ->
             OctaveEmeraldBg to OctaveEmerald
-        "PENDING_APPROVAL", "PENDING", "LATE", "UNDER_REVIEW", "RESCHEDULED", "PENDING_CONFIRMATION", "PENDING_REVIEW", "GOOD" ->
+        "PENDING_APPROVAL", "PENDING", "LATE", "UNDER_REVIEW", "RESCHEDULED", "PENDING_CONFIRMATION", "PENDING_REVIEW", "GOOD", "OPEN" ->
             OctaveAmberBg to OctaveAmber
         "REJECTED", "SUSPENDED", "CANCELLED", "ABSENT", "FAILED", "OVERDUE", "ERROR", "REVISION_REQUIRED", "STUDENT_ABSENT", "TEACHER_ABSENT", "DROPPED" ->
             OctaveRoseBg to OctaveRose

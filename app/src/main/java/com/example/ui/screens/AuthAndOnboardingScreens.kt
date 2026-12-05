@@ -62,12 +62,12 @@ import androidx.credentials.CredentialManager
 import com.example.R
 import com.example.data.auth.attemptAutoSignIn
 import com.example.data.auth.onGoogleSignInClicked
-import com.example.data.model.AUTHORIZED_ADMIN_EMAIL
 import com.example.data.model.AccountStatus
 import com.example.data.model.UserAccount
 import com.example.data.model.UserRole
 import com.example.ui.components.ErrorBanner
 import com.example.ui.components.OctaveCard
+import com.example.ui.components.OctaveLoveFooter
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.OctaveEmerald
 import com.example.ui.theme.OctaveNavy800
@@ -119,7 +119,7 @@ fun AuthScreen(
                     .clip(RoundedCornerShape(24.dp))
             ) {
                 Image(
-                    painter = painterResource(id = R.drawable.img_octave_hero_1796431207452),
+                    painter = painterResource(id = R.drawable.img_octave_hero),
                     contentDescription = "Octave Tutors academy banner",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -254,10 +254,12 @@ fun AuthScreen(
 
             Spacer(Modifier.height(12.dp))
             Text(
-                text = "Authorized Administrator: $AUTHORIZED_ADMIN_EMAIL",
+                text = "Protected by Octave Tutors Administration",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            Spacer(Modifier.height(8.dp))
+            OctaveLoveFooter()
         }
     }
 }
@@ -351,11 +353,13 @@ fun RegistrationOnboardingScreen(
                     Text("Registrations Currently Closed", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "New registrations are temporarily paused by the administrator. Please contact $AUTHORIZED_ADMIN_EMAIL.",
+                        "New registrations are temporarily paused by Octave Tutors Administration. Please check back later.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                Spacer(Modifier.height(16.dp))
+                OctaveLoveFooter()
                 return@Column
             }
 
@@ -472,7 +476,7 @@ fun RegistrationOnboardingScreen(
                 Spacer(Modifier.height(6.dp))
                 if (otpServiceConfigured) {
                     Text(
-                        "A 6-digit single-use OTP (5-minute expiry) will be emailed from $AUTHORIZED_ADMIN_EMAIL to $userEmail.",
+                        "A 6-digit single-use OTP (5-minute expiry) will be emailed from Octave Tutors to $userEmail.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -577,6 +581,8 @@ fun RegistrationOnboardingScreen(
                     }
                 }
             }
+            Spacer(Modifier.height(16.dp))
+            OctaveLoveFooter()
         }
     }
 }
@@ -590,19 +596,19 @@ fun AccountStatusGateScreen(
         AccountStatus.PENDING_APPROVAL -> Quad(
             Icons.Outlined.HourglassTop,
             "Registration Pending Approval",
-            "Thank you, ${account.fullName}. Your ${account.role.lowercase()} application has been sent to the Octave Tutors administrator ($AUTHORIZED_ADMIN_EMAIL). Your dashboard will unlock automatically once approved.",
+            "Thank you, ${account.fullName}. Your ${account.role.lowercase()} application has been sent to Octave Tutors Administration. Your dashboard will unlock automatically once approved.",
             OctaveViolet600
         )
         AccountStatus.REJECTED -> Quad(
             Icons.Outlined.Block,
             "Application Not Approved",
-            "Your registration request was declined by the administrator. Please contact $AUTHORIZED_ADMIN_EMAIL if you believe this was an error.",
+            "Your registration request was declined by Octave Tutors Administration. Please reach out to academy support if you believe this was an error.",
             OctaveRose
         )
         AccountStatus.SUSPENDED -> Quad(
             Icons.Outlined.Block,
             "Account Suspended",
-            "Your Octave Tutors account is currently suspended. Contact $AUTHORIZED_ADMIN_EMAIL for reinstatement.",
+            "Your Octave Tutors account is currently suspended. Please contact Octave Tutors Administration for reinstatement.",
             OctaveRose
         )
         AccountStatus.ACTIVE -> Quad(
@@ -657,6 +663,8 @@ fun AccountStatusGateScreen(
                     Spacer(Modifier.width(8.dp))
                     Text("Sign Out")
                 }
+                Spacer(Modifier.height(14.dp))
+                OctaveLoveFooter()
             }
         }
     }

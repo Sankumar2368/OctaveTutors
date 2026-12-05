@@ -11,6 +11,17 @@
       },
       "required": ["uid", "email", "createdAt"]
     },
+    "EmailRegistryEntry": {
+      "title": "EmailRegistryEntry",
+      "description": "Hashed email uniqueness lock to prevent duplicate student/teacher accounts without exposing PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "role": { "type": "string", "enum": ["ADMIN", "TEACHER", "STUDENT"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "createdAt"]
+    },
     "UserAccount": {
       "title": "UserAccount",
       "description": "Application user profile for Admin, Teacher, or Student with role and approval status.",
@@ -32,6 +43,22 @@
         "updatedAt": { "type": "string", "format": "date-time", "description": "Clients write FieldValue.serverTimestamp()" }
       },
       "required": ["uid", "email", "fullName", "role", "status", "emailOtpVerified", "canScheduleSessions", "preferredTimeZone", "createdAt", "updatedAt"]
+    },
+    "StudentHourBalance": {
+      "title": "StudentHourBalance",
+      "description": "Admin-credited study minutes and utilized/scheduled minutes for a student, visible to Admin, the student, and paired teachers.",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string" },
+        "studentName": { "type": "string" },
+        "creditedMinutes": { "type": "integer" },
+        "scheduledMinutes": { "type": "integer" },
+        "pairedTeacherIds": { "type": "array" },
+        "updatedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["studentId", "studentName", "creditedMinutes", "scheduledMinutes", "pairedTeacherIds", "updatedByUid", "createdAt", "updatedAt"]
     },
     "Course": {
       "title": "Course",
@@ -83,13 +110,15 @@
       },
       "required": ["teacherId", "teacherName", "studentId", "studentName", "courseId", "courseName", "status", "createdAt", "updatedAt"]
     },
-    "TeacherAvailability": {
-      "title": "TeacherAvailability",
-      "description": "Weekly availability schedule for a teacher.",
+    "UserAvailability": {
+      "title": "UserAvailability",
+      "description": "Weekly availability schedule for a teacher or student, managed by Admin and visible to paired participants.",
       "type": "object",
       "properties": {
-        "teacherId": { "type": "string" },
-        "teacherName": { "type": "string" },
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "userRole": { "type": "string", "enum": ["TEACHER", "STUDENT"] },
+        "pairedUids": { "type": "array" },
         "timeZone": { "type": "string" },
         "monday": { "type": "string" },
         "tuesday": { "type": "string" },
@@ -103,11 +132,11 @@
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["teacherId", "teacherName", "timeZone", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "requestStatus", "createdAt", "updatedAt"]
+      "required": ["userId", "userName", "userRole", "pairedUids", "timeZone", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "requestStatus", "createdAt", "updatedAt"]
     },
     "ClassSession": {
       "title": "ClassSession",
-      "description": "Scheduled online class session with Google Calendar and Google Meet metadata.",
+      "description": "Scheduled or student-requested online class session with dual approval and Google Meet metadata.",
       "type": "object",
       "properties": {
         "title": { "type": "string" },
@@ -129,8 +158,10 @@
         "meetStatus": { "type": "string", "enum": ["NOT_CONFIGURED", "PENDING", "READY", "FAILED"] },
         "meetError": { "type": "string" },
         "status": { "type": "string", "enum": ["SCHEDULED", "COMPLETED", "CANCELLED", "RESCHEDULED", "STUDENT_ABSENT", "TEACHER_ABSENT", "PENDING_CONFIRMATION"] },
+        "teacherApproved": { "type": "boolean" },
+        "adminApproved": { "type": "boolean" },
         "createdByUid": { "type": "string" },
-        "createdByRole": { "type": "string", "enum": ["ADMIN", "TEACHER"] },
+        "createdByRole": { "type": "string", "enum": ["ADMIN", "TEACHER", "STUDENT"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -215,6 +246,42 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["sessionId", "sessionTitle", "sessionDate", "courseId", "courseName", "teacherId", "teacherName", "studentId", "studentName", "topicCovered", "conceptsExplained", "studentUnderstanding", "areasForImprovement", "nextSessionObjectives", "homeworkRecommendations", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Direct message between a paired teacher and student with full Admin visibility.",
+      "type": "object",
+      "properties": {
+        "assignmentId": { "type": "string" },
+        "teacherId": { "type": "string" },
+        "teacherName": { "type": "string" },
+        "studentId": { "type": "string" },
+        "studentName": { "type": "string" },
+        "courseName": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string" },
+        "senderRole": { "type": "string", "enum": ["ADMIN", "TEACHER", "STUDENT"] },
+        "body": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["assignmentId", "teacherId", "teacherName", "studentId", "studentName", "courseName", "senderUid", "senderName", "senderRole", "body", "createdAt"]
+    },
+    "HelpRequest": {
+      "title": "HelpRequest",
+      "description": "Support message from a teacher or student to the administrator without exposing the admin email.",
+      "type": "object",
+      "properties": {
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string" },
+        "senderRole": { "type": "string", "enum": ["TEACHER", "STUDENT"] },
+        "subject": { "type": "string" },
+        "message": { "type": "string" },
+        "status": { "type": "string", "enum": ["OPEN", "RESOLVED"] },
+        "adminReply": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderUid", "senderName", "senderRole", "subject", "message", "status", "createdAt", "updatedAt"]
     },
     "NotificationItem": {
       "title": "NotificationItem",
@@ -302,9 +369,17 @@
       "schema": { "$ref": "#/entities/AdminRecord" },
       "description": "Authoritative administrator registry."
     },
+    "/email_registry/{emailHash}": {
+      "schema": { "$ref": "#/entities/EmailRegistryEntry" },
+      "description": "Hashed email uniqueness lock preventing duplicate student or teacher accounts."
+    },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserAccount" },
       "description": "User profiles with role and approval status."
+    },
+    "/student_hour_balances/{studentId}": {
+      "schema": { "$ref": "#/entities/StudentHourBalance" },
+      "description": "Admin-credited study hours and utilization tracking per student."
     },
     "/courses/{courseId}": {
       "schema": { "$ref": "#/entities/Course" },
@@ -318,13 +393,13 @@
       "schema": { "$ref": "#/entities/TeacherStudentAssignment" },
       "description": "Relational assignments between teachers, students, and courses."
     },
-    "/teacher_availability/{teacherId}": {
-      "schema": { "$ref": "#/entities/TeacherAvailability" },
-      "description": "Weekly availability schedule per teacher."
+    "/user_availability/{userId}": {
+      "schema": { "$ref": "#/entities/UserAvailability" },
+      "description": "Weekly availability schedule for teachers and students."
     },
     "/sessions/{sessionId}": {
       "schema": { "$ref": "#/entities/ClassSession" },
-      "description": "Scheduled online class sessions."
+      "description": "Scheduled and student-requested online class sessions."
     },
     "/homework/{homeworkId}": {
       "schema": { "$ref": "#/entities/Homework" },
@@ -337,6 +412,14 @@
     "/session_notes/{noteId}": {
       "schema": { "$ref": "#/entities/SessionNote" },
       "description": "Post-session teacher notes."
+    },
+    "/chat_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Paired teacher-student chat messages with Admin oversight."
+    },
+    "/help_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/HelpRequest" },
+      "description": "Help desk messages from teachers and students to Admin."
     },
     "/notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/NotificationItem" },

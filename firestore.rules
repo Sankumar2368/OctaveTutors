@@ -55,6 +55,10 @@ service cloud.firestore {
       return !(field in data) || data[field] == null || (data[field] is int && data[field] >= minVal && data[field] <= maxVal);
     }
 
+    function isOptionalBool(data, field) {
+      return !(field in data) || data[field] == null || data[field] is bool;
+    }
+
     function isBoundedStringList(val, maxItems) {
       return val is list && val.size() <= maxItems && (val.size() == 0 || val[0] is string);
     }
@@ -65,6 +69,12 @@ service cloud.firestore {
     function isValidAdminRecord(data) {
       return data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
              data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidEmailRegistry(data) {
+      return data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+             data.role in ['ADMIN', 'TEACHER', 'STUDENT'] &&
              isValidTimestamp(data.createdAt);
     }
 
@@ -81,6 +91,17 @@ service cloud.firestore {
              isOptionalString(data, 'courseInterest', 200) &&
              isOptionalString(data, 'subjectExpertise', 200) &&
              isOptionalString(data, 'bio', 600) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidStudentHourBalance(data) {
+      return isValidId(data.studentId) &&
+             data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 120 &&
+             data.creditedMinutes is int && data.creditedMinutes >= 0 && data.creditedMinutes <= 600000 &&
+             data.scheduledMinutes is int && data.scheduledMinutes >= 0 && data.scheduledMinutes <= 600000 &&
+             isBoundedStringList(data.pairedTeacherIds, 100) &&
+             data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -120,9 +141,11 @@ service cloud.firestore {
              isValidTimestamp(data.updatedAt);
     }
 
-    function isValidAvailability(data) {
-      return isValidId(data.teacherId) &&
-             data.teacherName is string && data.teacherName.size() >= 2 && data.teacherName.size() <= 120 &&
+    function isValidUserAvailability(data) {
+      return isValidId(data.userId) &&
+             data.userName is string && data.userName.size() >= 2 && data.userName.size() <= 120 &&
+             data.userRole in ['TEACHER', 'STUDENT'] &&
+             isBoundedStringList(data.pairedUids, 200) &&
              data.timeZone is string && data.timeZone.size() >= 2 && data.timeZone.size() <= 80 &&
              data.monday is string && data.monday.size() <= 80 &&
              data.tuesday is string && data.tuesday.size() <= 80 &&
@@ -157,8 +180,10 @@ service cloud.firestore {
              data.meetStatus in ['NOT_CONFIGURED', 'PENDING', 'READY', 'FAILED'] &&
              isOptionalString(data, 'meetError', 400) &&
              data.status in ['SCHEDULED', 'COMPLETED', 'CANCELLED', 'RESCHEDULED', 'STUDENT_ABSENT', 'TEACHER_ABSENT', 'PENDING_CONFIRMATION'] &&
+             isOptionalBool(data, 'teacherApproved') &&
+             isOptionalBool(data, 'adminApproved') &&
              data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
-             data.createdByRole in ['ADMIN', 'TEACHER'] &&
+             data.createdByRole in ['ADMIN', 'TEACHER', 'STUDENT'] &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -224,6 +249,32 @@ service cloud.firestore {
              data.areasForImprovement is string && data.areasForImprovement.size() <= 1000 &&
              data.nextSessionObjectives is string && data.nextSessionObjectives.size() <= 1000 &&
              data.homeworkRecommendations is string && data.homeworkRecommendations.size() <= 1000 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidChatMessage(data) {
+      return isValidId(data.assignmentId) &&
+             isValidId(data.teacherId) &&
+             data.teacherName is string && data.teacherName.size() >= 2 && data.teacherName.size() <= 120 &&
+             isValidId(data.studentId) &&
+             data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 120 &&
+             data.courseName is string && data.courseName.size() >= 2 && data.courseName.size() <= 140 &&
+             data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
+             data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 120 &&
+             data.senderRole in ['ADMIN', 'TEACHER', 'STUDENT'] &&
+             data.body is string && data.body.size() >= 1 && data.body.size() <= 1500 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidHelpRequest(data) {
+      return data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
+             data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 120 &&
+             data.senderRole in ['TEACHER', 'STUDENT'] &&
+             data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 160 &&
+             data.message is string && data.message.size() >= 2 && data.message.size() <= 2000 &&
+             data.status in ['OPEN', 'RESOLVED'] &&
+             isOptionalString(data, 'adminReply', 2000) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -301,6 +352,12 @@ service cloud.firestore {
              get(/databases/$(database)/documents/users/$(uid)).data.status == 'ACTIVE';
     }
 
+    function isActiveStudent(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid)) &&
+             get(/databases/$(database)/documents/users/$(uid)).data.role == 'STUDENT' &&
+             get(/databases/$(database)/documents/users/$(uid)).data.status == 'ACTIVE';
+    }
+
     // ---------------------------------------------------------
     // 1. Admins Registry
     // ---------------------------------------------------------
@@ -313,6 +370,22 @@ service cloud.firestore {
                        incoming().keys().hasOnly(['uid', 'email', 'createdAt']) &&
                        isValidAdminRecord(incoming());
       allow update, delete: if false;
+    }
+
+    // ---------------------------------------------------------
+    // 1b. Email Uniqueness Registry (Duplicate Prevention without PII)
+    // ---------------------------------------------------------
+    match /email_registry/{emailHash} {
+      allow get: if isSignedIn() && isValidId(emailHash);
+      allow list: if isVerifiedAdminEmail();
+      allow create: if isSignedIn() &&
+                       isValidId(emailHash) &&
+                       !exists(/databases/$(database)/documents/email_registry/$(emailHash)) &&
+                       incoming().keys().hasAll(['uid', 'role', 'createdAt']) &&
+                       incoming().keys().hasOnly(['uid', 'role', 'createdAt']) &&
+                       isValidEmailRegistry(incoming()) &&
+                       (isAdmin() || (incoming().uid == request.auth.uid && incoming().role in ['TEACHER', 'STUDENT']));
+      allow update, delete: if isAdmin() && isValidId(emailHash);
     }
 
     // ---------------------------------------------------------
@@ -356,6 +429,45 @@ service cloud.firestore {
                        );
 
       allow delete: if isAdmin() && isValidId(userId) && existing().role != 'ADMIN';
+    }
+
+    // ---------------------------------------------------------
+    // 2b. Student Hour Balances (Admin-Only Credits; Shared with Student & Paired Teachers)
+    // ---------------------------------------------------------
+    match /student_hour_balances/{studentId} {
+      allow get: if isSignedIn() && isValidId(studentId) && (
+        isAdmin() ||
+        request.auth.uid == studentId ||
+        request.auth.uid in existing().pairedTeacherIds
+      );
+      allow list: if isSignedIn() && (
+        isVerifiedAdminEmail() ||
+        resource.data.studentId == request.auth.uid ||
+        request.auth.uid in resource.data.pairedTeacherIds
+      );
+      allow create: if isAdmin() &&
+                       isValidId(studentId) &&
+                       incoming().studentId == studentId &&
+                       incoming().keys().hasAll(['studentId', 'studentName', 'creditedMinutes', 'scheduledMinutes', 'pairedTeacherIds', 'updatedByUid', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['studentId', 'studentName', 'creditedMinutes', 'scheduledMinutes', 'pairedTeacherIds', 'updatedByUid', 'createdAt', 'updatedAt']) &&
+                       incoming().updatedByUid == request.auth.uid &&
+                       isValidStudentHourBalance(incoming());
+      allow update: if isSignedIn() &&
+                       isValidId(studentId) &&
+                       isValidStudentHourBalance(incoming()) &&
+                       incoming().studentId == existing().studentId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedByUid == request.auth.uid &&
+                       (
+                         (isAdmin() &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['studentName', 'creditedMinutes', 'scheduledMinutes', 'pairedTeacherIds', 'updatedByUid', 'updatedAt'])) ||
+                         (request.auth.uid in existing().pairedTeacherIds &&
+                          isActiveTeacher(request.auth.uid) &&
+                          incoming().creditedMinutes == existing().creditedMinutes &&
+                          incoming().scheduledMinutes <= existing().creditedMinutes &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['scheduledMinutes', 'updatedByUid', 'updatedAt']))
+                       );
+      allow delete: if isAdmin() && isValidId(studentId);
     }
 
     // ---------------------------------------------------------
@@ -438,36 +550,51 @@ service cloud.firestore {
     }
 
     // ---------------------------------------------------------
-    // 6. Teacher Availability
+    // 6. User Availability (Teachers & Students; Admin Sets for Anyone; Paired Visible)
     // ---------------------------------------------------------
-    match /teacher_availability/{teacherId} {
-      allow get: if isSignedIn() && isValidId(teacherId) && (isAdmin() || request.auth.uid == teacherId);
-      allow list: if isSignedIn() && (isVerifiedAdminEmail() || resource.data.teacherId == request.auth.uid);
+    match /user_availability/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (
+        isAdmin() ||
+        request.auth.uid == userId ||
+        request.auth.uid in existing().pairedUids
+      );
+      allow list: if isSignedIn() && (
+        isVerifiedAdminEmail() ||
+        resource.data.userId == request.auth.uid ||
+        request.auth.uid in resource.data.pairedUids
+      );
       allow create: if isSignedIn() &&
-                       isValidId(teacherId) &&
-                       incoming().teacherId == teacherId &&
-                       incoming().keys().hasAll(['teacherId', 'teacherName', 'timeZone', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'requestStatus', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['teacherId', 'teacherName', 'timeZone', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'pendingChangeNote', 'requestStatus', 'createdAt', 'updatedAt']) &&
-                       isValidAvailability(incoming()) &&
-                       (isAdmin() || (request.auth.uid == teacherId && isActiveTeacher(request.auth.uid) && incoming().requestStatus == 'PENDING_REVIEW'));
+                       isValidId(userId) &&
+                       incoming().userId == userId &&
+                       incoming().keys().hasAll(['userId', 'userName', 'userRole', 'pairedUids', 'timeZone', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'requestStatus', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'userName', 'userRole', 'pairedUids', 'timeZone', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'pendingChangeNote', 'requestStatus', 'createdAt', 'updatedAt']) &&
+                       isValidUserAvailability(incoming()) &&
+                       (
+                         isAdmin() ||
+                         (request.auth.uid == userId &&
+                          incoming().requestStatus == 'PENDING_REVIEW' &&
+                          incoming().pairedUids.size() == 0 &&
+                          ((incoming().userRole == 'TEACHER' && isActiveTeacher(request.auth.uid)) ||
+                           (incoming().userRole == 'STUDENT' && isActiveStudent(request.auth.uid))))
+                       );
       allow update: if isSignedIn() &&
-                       isValidId(teacherId) &&
-                       isValidAvailability(incoming()) &&
-                       incoming().teacherId == existing().teacherId &&
+                       isValidId(userId) &&
+                       isValidUserAvailability(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().userRole == existing().userRole &&
                        incoming().createdAt == existing().createdAt &&
                        (
                          (isAdmin() &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['teacherName', 'timeZone', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'pendingChangeNote', 'requestStatus', 'updatedAt'])) ||
-                         (request.auth.uid == teacherId &&
-                          isActiveTeacher(request.auth.uid) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['userName', 'pairedUids', 'timeZone', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'pendingChangeNote', 'requestStatus', 'updatedAt'])) ||
+                         (request.auth.uid == userId &&
                           incoming().requestStatus == 'PENDING_REVIEW' &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['pendingChangeNote', 'requestStatus', 'updatedAt']))
                        );
-      allow delete: if isAdmin() && isValidId(teacherId);
+      allow delete: if isAdmin() && isValidId(userId);
     }
 
     // ---------------------------------------------------------
-    // 7. Class Sessions
+    // 7. Class Sessions (Admin/Teacher Scheduling + Student Request with Dual Approval)
     // ---------------------------------------------------------
     match /sessions/{sessionId} {
       allow get: if isSignedIn() && isValidId(sessionId) && (
@@ -483,14 +610,20 @@ service cloud.firestore {
       allow create: if isSignedIn() &&
                        isValidId(sessionId) &&
                        incoming().keys().hasAll(['title', 'studentId', 'studentName', 'teacherId', 'teacherName', 'courseId', 'courseName', 'sessionDate', 'startTime', 'endTime', 'startEpochMillis', 'endEpochMillis', 'timeZone', 'topic', 'meetStatus', 'status', 'createdByUid', 'createdByRole', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['title', 'studentId', 'studentName', 'teacherId', 'teacherName', 'courseId', 'courseName', 'sessionDate', 'startTime', 'endTime', 'startEpochMillis', 'endEpochMillis', 'timeZone', 'topic', 'meetUrl', 'calendarEventId', 'meetStatus', 'meetError', 'status', 'createdByUid', 'createdByRole', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['title', 'studentId', 'studentName', 'teacherId', 'teacherName', 'courseId', 'courseName', 'sessionDate', 'startTime', 'endTime', 'startEpochMillis', 'endEpochMillis', 'timeZone', 'topic', 'meetUrl', 'calendarEventId', 'meetStatus', 'meetError', 'status', 'teacherApproved', 'adminApproved', 'createdByUid', 'createdByRole', 'createdAt', 'updatedAt']) &&
                        isValidSession(incoming()) &&
                        incoming().createdByUid == request.auth.uid &&
                        (
                          (isAdmin() && incoming().createdByRole == 'ADMIN') ||
                          (incoming().createdByRole == 'TEACHER' &&
                           incoming().teacherId == request.auth.uid &&
-                          isActiveTeacherWithScheduling(request.auth.uid))
+                          isActiveTeacherWithScheduling(request.auth.uid)) ||
+                         (incoming().createdByRole == 'STUDENT' &&
+                          incoming().studentId == request.auth.uid &&
+                          isActiveStudent(request.auth.uid) &&
+                          incoming().status == 'PENDING_CONFIRMATION' &&
+                          incoming().teacherApproved == false &&
+                          incoming().adminApproved == false)
                        );
       allow update: if isSignedIn() &&
                        isValidId(sessionId) &&
@@ -499,15 +632,24 @@ service cloud.firestore {
                        incoming().createdByRole == existing().createdByRole &&
                        incoming().createdAt == existing().createdAt &&
                        (
+                         // Tier 1: Admin full update & Admin approval
                          (isAdmin() &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'studentId', 'studentName', 'teacherId', 'teacherName', 'courseId', 'courseName', 'sessionDate', 'startTime', 'endTime', 'startEpochMillis', 'endEpochMillis', 'timeZone', 'topic', 'meetUrl', 'calendarEventId', 'meetStatus', 'meetError', 'status', 'updatedAt'])) ||
+                          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'studentId', 'studentName', 'teacherId', 'teacherName', 'courseId', 'courseName', 'sessionDate', 'startTime', 'endTime', 'startEpochMillis', 'endEpochMillis', 'timeZone', 'topic', 'meetUrl', 'calendarEventId', 'meetStatus', 'meetError', 'status', 'teacherApproved', 'adminApproved', 'updatedAt'])) ||
+                         // Tier 2: Assigned Teacher update & Teacher approval (cannot forge adminApproved)
                          (existing().teacherId == request.auth.uid &&
                           existing().status != 'CANCELLED' &&
                           incoming().teacherId == existing().teacherId &&
                           incoming().studentId == existing().studentId &&
                           incoming().courseId == existing().courseId &&
                           isActiveTeacher(request.auth.uid) &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'sessionDate', 'startTime', 'endTime', 'startEpochMillis', 'endEpochMillis', 'topic', 'meetUrl', 'calendarEventId', 'meetStatus', 'meetError', 'status', 'updatedAt']))
+                          (!('adminApproved' in incoming()) || incoming().adminApproved == existing().adminApproved) &&
+                          (incoming().status != 'SCHEDULED' || existing().adminApproved == true || !('adminApproved' in existing())) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'sessionDate', 'startTime', 'endTime', 'startEpochMillis', 'endEpochMillis', 'topic', 'meetUrl', 'calendarEventId', 'meetStatus', 'meetError', 'status', 'teacherApproved', 'updatedAt'])) ||
+                         // Tier 3: Student can withdraw their own pending request
+                         (existing().studentId == request.auth.uid &&
+                          existing().status == 'PENDING_CONFIRMATION' &&
+                          incoming().status == 'CANCELLED' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
                        );
       allow delete: if isAdmin() && isValidId(sessionId);
     }
@@ -540,14 +682,11 @@ service cloud.firestore {
                        incoming().courseId == existing().courseId &&
                        incoming().createdAt == existing().createdAt &&
                        (
-                         // Tier 1: Admin
                          (isAdmin() &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['title', 'instructions', 'dueDate', 'dueEpochMillis', 'attachmentName', 'attachmentDriveId', 'status', 'submissionFileName', 'submissionFileType', 'submissionFileSizeBytes', 'submissionDriveFileId', 'submissionNotes', 'submittedAt', 'marks', 'maxMarks', 'teacherFeedback', 'reviewedAt', 'updatedAt'])) ||
-                         // Tier 2: Assigned Teacher Review & Edit
                          (existing().teacherId == request.auth.uid &&
                           isActiveTeacher(request.auth.uid) &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['title', 'instructions', 'dueDate', 'dueEpochMillis', 'attachmentName', 'attachmentDriveId', 'status', 'marks', 'maxMarks', 'teacherFeedback', 'reviewedAt', 'updatedAt'])) ||
-                         // Tier 3: Assigned Student Submission (blocked once COMPLETED)
                          (existing().studentId == request.auth.uid &&
                           existing().status != 'COMPLETED' &&
                           incoming().status == 'SUBMITTED' &&
@@ -619,6 +758,64 @@ service cloud.firestore {
                        (isAdmin() || (existing().teacherId == request.auth.uid && isActiveTeacher(request.auth.uid))) &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['topicCovered', 'conceptsExplained', 'studentUnderstanding', 'areasForImprovement', 'nextSessionObjectives', 'homeworkRecommendations', 'updatedAt']);
       allow delete: if isAdmin() && isValidId(noteId);
+    }
+
+    // ---------------------------------------------------------
+    // 10b. Paired Teacher-Student Chat (Admin Oversight)
+    // ---------------------------------------------------------
+    match /chat_messages/{messageId} {
+      allow get: if isSignedIn() && isValidId(messageId) && (
+        isAdmin() ||
+        existing().teacherId == request.auth.uid ||
+        existing().studentId == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        isVerifiedAdminEmail() ||
+        resource.data.teacherId == request.auth.uid ||
+        resource.data.studentId == request.auth.uid
+      );
+      allow create: if isSignedIn() &&
+                       isValidId(messageId) &&
+                       incoming().keys().hasAll(['assignmentId', 'teacherId', 'teacherName', 'studentId', 'studentName', 'courseName', 'senderUid', 'senderName', 'senderRole', 'body', 'createdAt']) &&
+                       incoming().keys().hasOnly(['assignmentId', 'teacherId', 'teacherName', 'studentId', 'studentName', 'courseName', 'senderUid', 'senderName', 'senderRole', 'body', 'createdAt']) &&
+                       isValidChatMessage(incoming()) &&
+                       incoming().senderUid == request.auth.uid &&
+                       (
+                         (isAdmin() && incoming().senderRole == 'ADMIN') ||
+                         (incoming().teacherId == request.auth.uid && incoming().senderRole == 'TEACHER' && isActiveTeacher(request.auth.uid)) ||
+                         (incoming().studentId == request.auth.uid && incoming().senderRole == 'STUDENT' && isActiveStudent(request.auth.uid))
+                       );
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(messageId);
+    }
+
+    // ---------------------------------------------------------
+    // 10c. Help Requests (Private Support Desk to Admin)
+    // ---------------------------------------------------------
+    match /help_requests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId) && (
+        isAdmin() ||
+        existing().senderUid == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        isVerifiedAdminEmail() ||
+        resource.data.senderUid == request.auth.uid
+      );
+      allow create: if isSignedIn() &&
+                       isValidId(requestId) &&
+                       incoming().keys().hasAll(['senderUid', 'senderName', 'senderRole', 'subject', 'message', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['senderUid', 'senderName', 'senderRole', 'subject', 'message', 'status', 'adminReply', 'createdAt', 'updatedAt']) &&
+                       isValidHelpRequest(incoming()) &&
+                       incoming().senderUid == request.auth.uid &&
+                       incoming().status == 'OPEN' &&
+                       !('adminReply' in incoming());
+      allow update: if isAdmin() &&
+                       isValidId(requestId) &&
+                       isValidHelpRequest(incoming()) &&
+                       incoming().senderUid == existing().senderUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminReply', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(requestId);
     }
 
     // ---------------------------------------------------------

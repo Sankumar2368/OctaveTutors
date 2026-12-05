@@ -10,11 +10,14 @@ import com.example.data.model.AuditLog
 import com.example.data.model.Course
 import com.example.data.model.DEFAULT_TIMEZONE
 import com.example.data.model.Enrollment
+import com.example.data.model.HelpRequest
 import com.example.data.model.NotificationItem
-import com.example.data.model.TeacherAvailability
+import com.example.data.model.StudentHourBalance
 import com.example.data.model.TeacherStudentAssignment
 import com.example.data.model.UserAccount
+import com.example.data.model.UserAvailability
 import com.example.data.model.UserRole
+import com.example.data.model.emailHashKey
 import com.example.data.model.isAuthorizedAdminEmail
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -98,6 +101,16 @@ class OctaveRepository(
                     )
                 ).await()
             }
+            val regRef = db.collection("email_registry").document(emailHashKey(email))
+            if (!regRef.get().await().exists()) {
+                regRef.set(
+                    mapOf(
+                        "uid" to uid,
+                        "role" to "ADMIN",
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
             val settingsRef = db.collection("application_settings").document("global")
             if (!settingsRef.get().await().exists()) {
                 settingsRef.set(
@@ -135,18 +148,41 @@ class OctaveRepository(
         courseInterest: String?,
         subjectExpertise: String?,
         bio: String?,
-        emailOtpVerified: Boolean
+        emailOtpVerified: Boolean,
+        adminEmailStatus: String = "NOT_CONFIGURED",
+        adminEmailError: String? = null
     ): Result<Unit> {
         val user = auth.currentUser ?: return Result.failure(IllegalStateException("Not signed in"))
         val uid = user.uid
-        val email = user.email ?: return Result.failure(IllegalStateException("Google email unavailable"))
+        val email = user.email?.trim()?.lowercase()
+            ?: return Result.failure(IllegalStateException("Google email unavailable"))
         require(role == UserRole.TEACHER || role == UserRole.STUDENT) { "Public registration is limited to Teacher or Student roles." }
         require(fullName.trim().length in 2..120) { "Full name must be between 2 and 120 characters." }
 
         return try {
+            // Duplicate email check via hashed email_registry
+            val hash = emailHashKey(email)
+            val regRef = db.collection("email_registry").document(hash)
+            val regSnap = regRef.get().await()
+            if (regSnap.exists() && regSnap.getString("uid") != uid) {
+                return Result.failure(
+                    IllegalStateException("An account with this email ($email) already exists. Duplicate accounts are not permitted.")
+                )
+            }
+
+            if (!regSnap.exists()) {
+                regRef.set(
+                    mapOf(
+                        "uid" to uid,
+                        "role" to role.name,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
             val payload = mapOf(
                 "uid" to uid,
-                "email" to email.trim().lowercase(),
+                "email" to email,
                 "fullName" to fullName.trim(),
                 "role" to role.name,
                 "status" to "PENDING_APPROVAL",
@@ -167,7 +203,9 @@ class OctaveRepository(
                 title = "New ${role.name.lowercase().replaceFirstChar { it.uppercase() }} Registration",
                 message = "${fullName.trim()} ($email) applied as ${role.name} and is awaiting approval.",
                 eventType = "REGISTRATION_RECEIVED",
-                relatedEntityId = uid
+                relatedEntityId = uid,
+                emailStatus = adminEmailStatus,
+                emailError = adminEmailError
             )
             recordAuditLog(
                 actorRole = role.name,
@@ -215,7 +253,7 @@ class OctaveRepository(
     }
 
     // ---------------------------------------------------------
-    // Admin User Management
+    // Admin User Management (with Duplicate Email Check)
     // ---------------------------------------------------------
     fun observeAllUsers(): Flow<List<UserAccount>> = flow {
         requireUserId()
@@ -237,17 +275,34 @@ class OctaveRepository(
         courseInterest: String?,
         subjectExpertise: String?,
         bio: String?,
-        canScheduleSessions: Boolean
-    ): Result<String> {
+        canScheduleSessions: Boolean,
+        existingEmails: Set<String>
+    ): Result<UserAccount> {
         return try {
-            requireUserId()
+            val adminUid = requireUserId()
+            val normalizedEmail = email.trim().lowercase()
             require(role == UserRole.TEACHER || role == UserRole.STUDENT) { "Cannot create admin accounts." }
             require(fullName.trim().length in 2..120) { "Name must be 2–120 characters." }
-            require(email.trim().contains("@")) { "Valid email address required." }
+            require(normalizedEmail.contains("@")) { "Valid email address required." }
+
+            if (normalizedEmail in existingEmails) {
+                return Result.failure(
+                    IllegalStateException("An account with email '$normalizedEmail' already exists. Duplicate student/teacher accounts are blocked.")
+                )
+            }
+
+            val hash = emailHashKey(normalizedEmail)
+            val regRef = db.collection("email_registry").document(hash)
+            if (regRef.get().await().exists()) {
+                return Result.failure(
+                    IllegalStateException("An account with email '$normalizedEmail' is already registered in Octave Tutors.")
+                )
+            }
+
             val newId = safeDocId(if (role == UserRole.TEACHER) "tch" else "stu")
             val payload = mapOf(
                 "uid" to newId,
-                "email" to email.trim().lowercase(),
+                "email" to normalizedEmail,
                 "fullName" to fullName.trim(),
                 "role" to role.name,
                 "status" to "ACTIVE",
@@ -262,9 +317,43 @@ class OctaveRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null }
 
+            regRef.set(
+                mapOf(
+                    "uid" to newId,
+                    "role" to role.name,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
             db.collection("users").document(newId).set(payload).await()
-            recordAuditLog("ADMIN", "USER_CREATED", "users/$newId", "Created ${role.name} ${fullName.trim()}")
-            Result.success(newId)
+
+            if (role == UserRole.STUDENT) {
+                db.collection("student_hour_balances").document(newId).set(
+                    mapOf(
+                        "studentId" to newId,
+                        "studentName" to fullName.trim(),
+                        "creditedMinutes" to 0L,
+                        "scheduledMinutes" to 0L,
+                        "pairedTeacherIds" to emptyList<String>(),
+                        "updatedByUid" to adminUid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            recordAuditLog("ADMIN", "USER_CREATED", "users/$newId", "Created ${role.name} ${fullName.trim()} ($normalizedEmail)")
+            Result.success(
+                UserAccount(
+                    id = newId,
+                    uid = newId,
+                    email = normalizedEmail,
+                    fullName = fullName.trim(),
+                    role = role.name,
+                    status = "ACTIVE",
+                    emailOtpVerified = true,
+                    canScheduleSessions = role == UserRole.TEACHER && canScheduleSessions
+                )
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -277,6 +366,8 @@ class OctaveRepository(
         targetUid: String,
         targetName: String,
         newStatus: String,
+        emailStatus: String = "NOT_CONFIGURED",
+        emailError: String? = null,
         canScheduleSessions: Boolean? = null
     ): Result<Unit> {
         return try {
@@ -300,7 +391,9 @@ class OctaveRepository(
                 title = "Account Status Updated",
                 message = "Your Octave Tutors account status is now ${newStatus.replace("_", " ")}.",
                 eventType = eventType,
-                relatedEntityId = targetUid
+                relatedEntityId = targetUid,
+                emailStatus = emailStatus,
+                emailError = emailError
             )
             recordAuditLog("ADMIN", "USER_STATUS_$newStatus", "users/$targetUid", "Updated $targetName to $newStatus")
             Result.success(Unit)
@@ -337,14 +430,123 @@ class OctaveRepository(
     }
 
     // ---------------------------------------------------------
+    // Student Hour Credits & Balances (Admin-Only Credits)
+    // ---------------------------------------------------------
+    fun observeStudentHourBalances(role: UserRole, uid: String): Flow<List<StudentHourBalance>> = flow {
+        requireUserId()
+        val query = when (role) {
+            UserRole.ADMIN -> db.collection("student_hour_balances")
+            UserRole.TEACHER -> db.collection("student_hour_balances").whereArrayContains("pairedTeacherIds", uid)
+            UserRole.STUDENT -> db.collection("student_hour_balances").whereEqualTo("studentId", uid)
+        }
+        emitAll(
+            query.snapshots().map { snap ->
+                snap.toObjects(StudentHourBalance::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+        )
+    }
+
+    suspend fun adminCreditStudentHours(
+        studentId: String,
+        studentName: String,
+        addMinutes: Long,
+        pairedTeacherIds: List<String>,
+        emailStatus: String = "NOT_CONFIGURED",
+        emailError: String? = null
+    ): Result<Unit> {
+        return try {
+            val adminUid = requireUserId()
+            require(addMinutes != 0L) { "Please enter non-zero hours to credit." }
+            val ref = db.collection("student_hour_balances").document(studentId)
+            val snap = ref.get().await()
+            val newCredited: Long
+            if (snap.exists()) {
+                val currentCredited = snap.getLong("creditedMinutes") ?: 0L
+                val currentScheduled = snap.getLong("scheduledMinutes") ?: 0L
+                newCredited = (currentCredited + addMinutes).coerceAtLeast(currentScheduled).coerceIn(0L, 600000L)
+                val existingTeachers = (snap.get("pairedTeacherIds") as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+                val mergedTeachers = (existingTeachers + pairedTeacherIds).distinct().take(100)
+                ref.update(
+                    mapOf(
+                        "studentName" to studentName,
+                        "creditedMinutes" to newCredited,
+                        "pairedTeacherIds" to mergedTeachers,
+                        "updatedByUid" to adminUid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                newCredited = addMinutes.coerceIn(0L, 600000L)
+                ref.set(
+                    mapOf(
+                        "studentId" to studentId,
+                        "studentName" to studentName,
+                        "creditedMinutes" to newCredited,
+                        "scheduledMinutes" to 0L,
+                        "pairedTeacherIds" to pairedTeacherIds.distinct().take(100),
+                        "updatedByUid" to adminUid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            createNotification(
+                recipientUid = studentId,
+                title = "Study Hours Credited",
+                message = "Administrator updated your credited study balance to ${newCredited / 60.0} hour(s).",
+                eventType = "HOURS_CREDITED",
+                relatedEntityId = studentId,
+                emailStatus = emailStatus,
+                emailError = emailError
+            )
+            recordAuditLog(
+                "ADMIN",
+                "STUDENT_HOURS_CREDITED",
+                "student_hour_balances/$studentId",
+                "Updated $studentName credited balance by ${addMinutes / 60.0}h (total ${newCredited / 60.0}h)"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "student_hour_balances/$studentId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun adjustStudentScheduledMinutes(studentId: String, deltaMinutes: Long): Result<Unit> {
+        return try {
+            val actorUid = requireUserId()
+            val ref = db.collection("student_hour_balances").document(studentId)
+            val snap = ref.get().await()
+            if (!snap.exists()) return Result.success(Unit)
+            val credited = snap.getLong("creditedMinutes") ?: 0L
+            val current = snap.getLong("scheduledMinutes") ?: 0L
+            val updated = (current + deltaMinutes).coerceIn(0L, credited.coerceAtLeast(current))
+            ref.update(
+                mapOf(
+                    "scheduledMinutes" to updated,
+                    "updatedByUid" to actorUid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "student_hour_balances/$studentId")
+            Result.failure(e)
+        }
+    }
+
+    // ---------------------------------------------------------
     // Courses
     // ---------------------------------------------------------
     fun observeCourses(role: UserRole, uid: String): Flow<List<Course>> = flow {
         requireUserId()
         val query = when (role) {
             UserRole.ADMIN -> db.collection("courses")
-            UserRole.TEACHER -> db.collection("courses").whereEqualTo("status", "ACTIVE")
-            UserRole.STUDENT -> db.collection("courses").whereEqualTo("status", "ACTIVE")
+            UserRole.TEACHER, UserRole.STUDENT -> db.collection("courses").whereEqualTo("status", "ACTIVE")
         }
         emitAll(
             query.snapshots().map { snap ->
@@ -430,7 +632,9 @@ class OctaveRepository(
         studentId: String,
         studentName: String,
         courseId: String,
-        courseName: String
+        courseName: String,
+        emailStatus: String = "NOT_CONFIGURED",
+        emailError: String? = null
     ): Result<String> {
         return try {
             requireUserId()
@@ -456,7 +660,9 @@ class OctaveRepository(
                 title = "Course Enrollment Confirmed",
                 message = "You have been enrolled in $courseName.",
                 eventType = "COURSE_ENROLMENT",
-                relatedEntityId = courseId
+                relatedEntityId = courseId,
+                emailStatus = emailStatus,
+                emailError = emailError
             )
             recordAuditLog("ADMIN", "STUDENT_ENROLLED", "enrollments/$enrollId", "$studentName enrolled in $courseName")
             Result.success(enrollId)
@@ -489,10 +695,12 @@ class OctaveRepository(
         studentId: String,
         studentName: String,
         courseId: String,
-        courseName: String
+        courseName: String,
+        teacherEmailStatus: String = "NOT_CONFIGURED",
+        studentEmailStatus: String = "NOT_CONFIGURED"
     ): Result<String> {
         return try {
-            requireUserId()
+            val adminUid = requireUserId()
             val assignId = safeDocId("asg")
             val payload = mapOf(
                 "teacherId" to teacherId,
@@ -513,19 +721,51 @@ class OctaveRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
+
+            // Ensure paired teacher can see the student's hour balance
+            val balRef = db.collection("student_hour_balances").document(studentId)
+            val balSnap = balRef.get().await()
+            if (balSnap.exists()) {
+                balRef.update(
+                    mapOf(
+                        "pairedTeacherIds" to FieldValue.arrayUnion(teacherId),
+                        "updatedByUid" to adminUid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                balRef.set(
+                    mapOf(
+                        "studentId" to studentId,
+                        "studentName" to studentName,
+                        "creditedMinutes" to 0L,
+                        "scheduledMinutes" to 0L,
+                        "pairedTeacherIds" to listOf(teacherId),
+                        "updatedByUid" to adminUid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            // Sync pairedUids on user_availability docs if they exist
+            syncAvailabilityPairing(teacherId, studentId)
+
             createNotification(
                 recipientUid = teacherId,
                 title = "New Student Assigned",
                 message = "$studentName has been assigned to you for $courseName.",
                 eventType = "STUDENT_ASSIGNED",
-                relatedEntityId = assignId
+                relatedEntityId = assignId,
+                emailStatus = teacherEmailStatus
             )
             createNotification(
                 recipientUid = studentId,
                 title = "Teacher Assigned",
                 message = "$teacherName has been assigned as your tutor for $courseName.",
                 eventType = "TEACHER_ASSIGNED",
-                relatedEntityId = assignId
+                relatedEntityId = assignId,
+                emailStatus = studentEmailStatus
             )
             recordAuditLog(
                 "ADMIN",
@@ -540,6 +780,29 @@ class OctaveRepository(
             handleFirestoreError(e, OperationType.CREATE, "teacher_student_assignments")
             Result.failure(e)
         }
+    }
+
+    private suspend fun syncAvailabilityPairing(teacherId: String, studentId: String) {
+        try {
+            val tRef = db.collection("user_availability").document(teacherId)
+            if (tRef.get().await().exists()) {
+                tRef.update(
+                    mapOf(
+                        "pairedUids" to FieldValue.arrayUnion(studentId),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            val sRef = db.collection("user_availability").document(studentId)
+            if (sRef.get().await().exists()) {
+                sRef.update(
+                    mapOf(
+                        "pairedUids" to FieldValue.arrayUnion(teacherId),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+        } catch (_: Exception) { /* Non-fatal sync */ }
     }
 
     suspend fun updateAssignmentStatus(assignmentId: String, newStatus: String): Result<Unit> {
@@ -559,34 +822,41 @@ class OctaveRepository(
     }
 
     // ---------------------------------------------------------
-    // Teacher Availability
+    // Unified User Availability (Teachers & Students)
     // ---------------------------------------------------------
-    fun observeTeacherAvailability(role: UserRole, uid: String): Flow<List<TeacherAvailability>> = flow {
+    fun observeUserAvailabilities(role: UserRole, uid: String): Flow<List<UserAvailability>> = flow {
         requireUserId()
-        val query = if (role == UserRole.ADMIN) {
-            db.collection("teacher_availability")
+        if (role == UserRole.ADMIN) {
+            emitAll(
+                db.collection("user_availability").snapshots().map { snap ->
+                    snap.toObjects(UserAvailability::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+            )
         } else {
-            db.collection("teacher_availability").whereEqualTo("teacherId", uid)
+            val ownFlow = db.collection("user_availability").whereEqualTo("userId", uid).snapshots()
+                .map { it.toObjects(UserAvailability::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+            val pairedFlow = db.collection("user_availability").whereArrayContains("pairedUids", uid).snapshots()
+                .map { it.toObjects(UserAvailability::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+            emitAll(
+                combine(ownFlow, pairedFlow) { a, b -> (a + b).distinctBy { it.userId } }
+            )
         }
-        emitAll(
-            query.snapshots().map { snap ->
-                snap.toObjects(TeacherAvailability::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            }
-        )
     }
 
-    suspend fun saveTeacherAvailability(
-        availability: TeacherAvailability,
-        isAdminSave: Boolean
+    suspend fun saveUserAvailability(
+        availability: UserAvailability,
+        isAdminSave: Boolean,
+        pairedUids: List<String>
     ): Result<Unit> {
         return try {
             requireUserId()
-            val ref = db.collection("teacher_availability").document(availability.teacherId)
+            val ref = db.collection("user_availability").document(availability.userId)
             val existingSnap = ref.get().await()
             if (existingSnap.exists()) {
                 val updates = if (isAdminSave) {
                     mutableMapOf<String, Any>(
-                        "teacherName" to availability.teacherName,
+                        "userName" to availability.userName,
+                        "pairedUids" to pairedUids.distinct().take(200),
                         "timeZone" to availability.timeZone,
                         "monday" to availability.monday,
                         "tuesday" to availability.tuesday,
@@ -608,8 +878,10 @@ class OctaveRepository(
                 ref.update(updates).await()
             } else {
                 val payload = mapOf(
-                    "teacherId" to availability.teacherId,
-                    "teacherName" to availability.teacherName,
+                    "userId" to availability.userId,
+                    "userName" to availability.userName,
+                    "userRole" to availability.userRole,
+                    "pairedUids" to if (isAdminSave) pairedUids.distinct().take(200) else emptyList<String>(),
                     "timeZone" to availability.timeZone,
                     "monday" to availability.monday,
                     "tuesday" to availability.tuesday,
@@ -626,16 +898,110 @@ class OctaveRepository(
                 ref.set(payload).await()
             }
             recordAuditLog(
-                if (isAdminSave) "ADMIN" else "TEACHER",
+                if (isAdminSave) "ADMIN" else availability.userRole,
                 "AVAILABILITY_UPDATED",
-                "teacher_availability/${availability.teacherId}",
-                if (isAdminSave) "Updated weekly availability for ${availability.teacherName}" else "Submitted availability change request"
+                "user_availability/${availability.userId}",
+                if (isAdminSave) "Updated weekly availability for ${availability.userName} (${availability.userRole})" else "Submitted availability change request"
             )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, "teacher_availability/${availability.teacherId}")
+            handleFirestoreError(e, OperationType.WRITE, "user_availability/${availability.userId}")
+            Result.failure(e)
+        }
+    }
+
+    // ---------------------------------------------------------
+    // Help Requests (Private Support Desk to Admin)
+    // ---------------------------------------------------------
+    fun observeHelpRequests(role: UserRole, uid: String): Flow<List<HelpRequest>> = flow {
+        requireUserId()
+        val query = if (role == UserRole.ADMIN) {
+            db.collection("help_requests")
+        } else {
+            db.collection("help_requests").whereEqualTo("senderUid", uid)
+        }
+        emitAll(
+            query.snapshots().map { snap ->
+                snap.toObjects(HelpRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.createdAt?.seconds ?: 0L }
+            }
+        )
+    }
+
+    suspend fun submitHelpRequest(
+        senderName: String,
+        senderRole: String,
+        subject: String,
+        message: String,
+        emailStatus: String = "NOT_CONFIGURED"
+    ): Result<String> {
+        return try {
+            val uid = requireUserId()
+            require(subject.trim().length in 2..160) { "Subject must be 2–160 characters." }
+            require(message.trim().length in 2..2000) { "Message must be 2–2000 characters." }
+            val reqId = safeDocId("hlp")
+            val payload = mapOf(
+                "senderUid" to uid,
+                "senderName" to senderName.ifBlank { "Member" },
+                "senderRole" to senderRole,
+                "subject" to subject.trim(),
+                "message" to message.trim(),
+                "status" to "OPEN",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("help_requests").document(reqId).set(payload).await()
+            createNotification(
+                recipientUid = "ADMIN_INBOX",
+                title = "Help Request from $senderName ($senderRole)",
+                message = "${subject.trim()}: ${message.trim().take(200)}",
+                eventType = "HELP_REQUEST",
+                relatedEntityId = reqId,
+                emailStatus = emailStatus
+            )
+            recordAuditLog(senderRole, "HELP_REQUEST_SUBMITTED", "help_requests/$reqId", subject.trim())
+            Result.success(reqId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "help_requests")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun replyToHelpRequest(
+        request: HelpRequest,
+        reply: String,
+        resolve: Boolean,
+        emailStatus: String = "NOT_CONFIGURED"
+    ): Result<Unit> {
+        return try {
+            requireUserId()
+            require(reply.trim().length in 2..2000) { "Reply must be 2–2000 characters." }
+            val newStatus = if (resolve) "RESOLVED" else "OPEN"
+            db.collection("help_requests").document(request.id).update(
+                mapOf(
+                    "adminReply" to reply.trim(),
+                    "status" to newStatus,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            createNotification(
+                recipientUid = request.senderUid,
+                title = "Admin Replied to Your Help Request",
+                message = "Re: ${request.subject} — ${reply.trim().take(240)}",
+                eventType = "HELP_REPLY",
+                relatedEntityId = request.id,
+                emailStatus = emailStatus
+            )
+            recordAuditLog("ADMIN", "HELP_REQUEST_$newStatus", "help_requests/${request.id}", "Replied to ${request.senderName}")
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "help_requests/${request.id}")
             Result.failure(e)
         }
     }

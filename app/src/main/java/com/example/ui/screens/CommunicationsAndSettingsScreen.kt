@@ -36,8 +36,8 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.AUTHORIZED_ADMIN_EMAIL
 import com.example.data.model.Course
 import com.example.data.model.DEFAULT_TIMEZONE
-import com.example.data.model.TeacherAvailability
 import com.example.data.model.UserAccount
+import com.example.data.model.UserAvailability
 import com.example.data.model.UserRole
 import com.example.ui.components.BarDatum
 import com.example.ui.components.ChartPalette
@@ -51,6 +51,8 @@ import com.example.ui.components.OctaveSearchBar
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SelectorDropdown
 import com.example.ui.components.StatusPill
+import com.example.ui.components.StudentHoursSummaryStrip
+import com.example.ui.components.VerifiedRoleBadge
 import com.example.ui.components.VerticalBarChartCard
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.OctaveAmber
@@ -71,7 +73,7 @@ fun NotificationsScreen(
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SectionHeader(
             title = "Notification Center",
-            subtitle = "$unreadCount unread • Email sender: $AUTHORIZED_ADMIN_EMAIL"
+            subtitle = "$unreadCount unread • Octave Tutors alerts & email logs"
         )
         if (state.notifications.isEmpty()) {
             EmptyStateCard(
@@ -470,11 +472,11 @@ fun AdminSettingsScreen(
                 Spacer(Modifier.height(10.dp))
                 Text(
                     "1. Open script.google.com signed in as $AUTHORIZED_ADMIN_EMAIL.\n" +
-                        "2. Paste integrations/octave_apps_script.gs into Code.gs.\n" +
+                        "2. Paste integrations/octave_apps_script.gs into Code.gs and click Save.\n" +
                         "3. Enable Advanced Services: Google Calendar API & Google Drive API.\n" +
-                        "4. In Project Settings -> Script Properties, set HOMEWORK_ROOT_FOLDER_ID, CALENDAR_ID, and OTP_SALT.\n" +
-                        "5. Deploy -> Web App (Execute as Me, Access: Anyone) and paste the https://script.google.com/macros/s/.../exec URL above.\n" +
-                        "6. Tap Test & Save to verify live quota, Calendar, and Drive connectivity.",
+                        "4. In Project Settings -> Script Properties, optionally set HOMEWORK_ROOT_FOLDER_ID, CALENDAR_ID, and OTP_SALT (or fill Calendar/Drive IDs above).\n" +
+                        "5. Deploy -> New deployment -> Web App -> Execute as: Me -> Who has access: Anyone.\n" +
+                        "6. Copy the deployment URL ending in /exec (NOT /dev), paste it above, and tap Test & Save.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -582,7 +584,8 @@ fun UserProfileScreen(
     var tz by remember(account) { mutableStateOf(account.preferredTimeZone.ifBlank { DEFAULT_TIMEZONE }) }
     var showAvailabilityRequest by remember { mutableStateOf(false) }
 
-    val myAvailability = state.availabilities.firstOrNull { it.teacherId == account.uid }
+    val myAvailability = state.availabilities.firstOrNull { it.userId == account.uid }
+    val myBalance = state.hourBalances.firstOrNull { it.studentId == account.uid }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         SectionHeader(
@@ -596,10 +599,13 @@ fun UserProfileScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Icon(Icons.Outlined.VerifiedUser, contentDescription = null, tint = OctaveEmerald)
-                    Spacer(Modifier.width(8.dp))
                     Text("Account Verified", style = MaterialTheme.typography.titleSmall)
+                    VerifiedRoleBadge(role = account.roleEnum, status = account.status)
                 }
                 StatusPill(text = account.status)
             }
@@ -627,7 +633,15 @@ fun UserProfileScreen(
             ) { Text("Save Profile Changes") }
         }
 
-        if (account.roleEnum == UserRole.TEACHER) {
+        if (account.roleEnum == UserRole.STUDENT) {
+            OctaveCard(modifier = Modifier.fillMaxWidth()) {
+                Text("My Study Hours Balance", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(8.dp))
+                StudentHoursSummaryStrip(balance = myBalance)
+            }
+        }
+
+        if (account.roleEnum == UserRole.TEACHER || account.roleEnum == UserRole.STUDENT) {
             OctaveCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -666,9 +680,10 @@ fun UserProfileScreen(
     }
 
     if (showAvailabilityRequest) {
-        val base = myAvailability ?: TeacherAvailability(
-            teacherId = account.uid,
-            teacherName = account.fullName,
+        val base = myAvailability ?: UserAvailability(
+            userId = account.uid,
+            userName = account.fullName,
+            userRole = account.role,
             timeZone = account.preferredTimeZone.ifBlank { DEFAULT_TIMEZONE }
         )
         AvailabilityEditorDialog(
@@ -676,7 +691,7 @@ fun UserProfileScreen(
             isAdmin = false,
             onDismiss = { showAvailabilityRequest = false },
             onSave = { updated ->
-                viewModel.saveAvailability(updated, isAdminSave = false)
+                viewModel.saveUserAvailability(updated, isAdminSave = false)
                 showAvailabilityRequest = false
             }
         )

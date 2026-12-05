@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.FactCheck
@@ -37,6 +38,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.example.data.model.DEFAULT_TIMEZONE
 import com.example.data.model.UserAccount
+import com.example.data.model.UserRole
 import com.example.ui.components.BarDatum
 import com.example.ui.components.ChartPalette
 import com.example.ui.components.DonutBreakdownCard
@@ -47,6 +49,8 @@ import com.example.ui.components.OctaveCard
 import com.example.ui.components.OctaveSearchBar
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
+import com.example.ui.components.StudentHoursSummaryStrip
+import com.example.ui.components.VerifiedRoleBadge
 import com.example.ui.components.VerticalBarChartCard
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.OctaveAmber
@@ -65,7 +69,7 @@ import java.util.TimeZone
 fun TeacherDashboardScreen(
     account: UserAccount,
     state: OctaveDashboardState,
-    onNavigate: (String) -> Unit
+    onNavigate: (tab: String, filter: String?) -> Unit
 ) {
     val todayStr = remember {
         SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
@@ -76,28 +80,84 @@ fun TeacherDashboardScreen(
     val todaySessions = state.sessions.filter { it.sessionDate == todayStr && it.status != "CANCELLED" }
     val upcomingCount = state.sessions.count { it.sessionDate >= todayStr && it.status == "SCHEDULED" }
     val completedCount = state.sessions.count { it.status == "COMPLETED" }
+    val pendingRequests = state.sessions.count { it.status == "PENDING_CONFIRMATION" && !it.teacherApproved }
     val pendingReviews = state.homework.count { it.status == "SUBMITTED" || it.status == "UNDER_REVIEW" }
     val presentPct = if (state.attendance.isNotEmpty()) {
         (state.attendance.count { it.status == "PRESENT" || it.status == "LATE" } * 100) / state.attendance.size
     } else 0
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        SectionHeader(
-            title = "Welcome, ${account.fullName}",
-            subtitle = "Teacher Portal • Scheduling ${if (account.canScheduleSessions && state.settings.teacherSchedulingEnabled) "Enabled" else "Admin-Managed"}"
-        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Welcome, ${account.fullName}", style = MaterialTheme.typography.headlineSmall)
+                    VerifiedRoleBadge(role = UserRole.TEACHER, status = account.status)
+                }
+                Text(
+                    "Verified Teacher Portal • Scheduling ${if (account.canScheduleSessions && state.settings.teacherSchedulingEnabled) "Enabled" else "Admin-Managed"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
 
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            KpiMetricCard("Assigned Students", assignedStudentsCount.toString(), Icons.Outlined.Groups, OctaveNavy800, modifier = Modifier.weight(1f))
-            KpiMetricCard("Today's Sessions", todaySessions.size.toString(), Icons.Outlined.Schedule, OctaveEmerald, modifier = Modifier.weight(1f))
+            KpiMetricCard(
+                "Assigned Students", assignedStudentsCount.toString(), Icons.Outlined.Groups, OctaveNavy800,
+                onClick = { onNavigate("my_students", null) },
+                modifier = Modifier.weight(1f)
+            )
+            KpiMetricCard(
+                "Today's Sessions", todaySessions.size.toString(), Icons.Outlined.Schedule, OctaveEmerald,
+                onClick = { onNavigate("schedule", "TODAY") },
+                modifier = Modifier.weight(1f)
+            )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            KpiMetricCard("Upcoming Classes", upcomingCount.toString(), Icons.Outlined.CalendarMonth, OctaveSky, modifier = Modifier.weight(1f))
-            KpiMetricCard("Completed", completedCount.toString(), Icons.Outlined.CheckCircle, OctaveEmerald, modifier = Modifier.weight(1f))
+            KpiMetricCard(
+                "Upcoming Classes", upcomingCount.toString(), Icons.Outlined.CalendarMonth, OctaveSky,
+                onClick = { onNavigate("schedule", "UPCOMING") },
+                modifier = Modifier.weight(1f)
+            )
+            KpiMetricCard(
+                "Completed", completedCount.toString(), Icons.Outlined.CheckCircle, OctaveEmerald,
+                onClick = { onNavigate("schedule", "COMPLETED") },
+                modifier = Modifier.weight(1f)
+            )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            KpiMetricCard("Pending Reviews", pendingReviews.toString(), Icons.Outlined.Grading, OctaveViolet600, modifier = Modifier.weight(1f))
-            KpiMetricCard("Attendance Rate", "$presentPct%", Icons.Outlined.FactCheck, OctaveAmber, "${state.attendance.size} logs", modifier = Modifier.weight(1f))
+            KpiMetricCard(
+                "Pending Reviews", pendingReviews.toString(), Icons.Outlined.Grading, OctaveViolet600,
+                onClick = { onNavigate("homework", "SUBMITTED") },
+                modifier = Modifier.weight(1f)
+            )
+            KpiMetricCard(
+                "Attendance Rate", "$presentPct%", Icons.Outlined.FactCheck, OctaveAmber, "${state.attendance.size} logs",
+                onClick = { onNavigate("attendance", null) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        if (pendingRequests > 0) {
+            OctaveCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Session Requests Awaiting Your Approval", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "$pendingRequests student session request(s) need your review.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Button(onClick = { onNavigate("schedule", "PENDING_APPROVAL") }, shape = RoundedCornerShape(10.dp)) {
+                        Text("Review")
+                    }
+                }
+            }
         }
 
         if (todaySessions.isNotEmpty()) {
@@ -122,7 +182,7 @@ fun TeacherDashboardScreen(
                     }
                     Spacer(Modifier.height(6.dp))
                 }
-                OutlinedButton(onClick = { onNavigate("schedule") }, shape = RoundedCornerShape(10.dp)) {
+                OutlinedButton(onClick = { onNavigate("schedule", "TODAY") }, shape = RoundedCornerShape(10.dp)) {
                     Text("Open Full Schedule")
                 }
             }
@@ -130,7 +190,7 @@ fun TeacherDashboardScreen(
 
         if (state.announcements.isNotEmpty()) {
             val latest = state.announcements.first()
-            OctaveCard(modifier = Modifier.fillMaxWidth()) {
+            OctaveCard(modifier = Modifier.fillMaxWidth(), onClick = { onNavigate("announcements", null) }) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -148,7 +208,8 @@ fun TeacherDashboardScreen(
 
 @Composable
 fun TeacherMyStudentsScreen(
-    state: OctaveDashboardState
+    state: OctaveDashboardState,
+    onOpenChat: () -> Unit
 ) {
     var search by remember { mutableStateOf("") }
     val filtered = state.assignments.filter { asg ->
@@ -159,14 +220,14 @@ fun TeacherMyStudentsScreen(
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SectionHeader(
             title = "My Assigned Students",
-            subtitle = "You can only view students explicitly assigned to you"
+            subtitle = "View paired students, their credited/remaining hours, and progress"
         )
         OctaveSearchBar(query = search, onQueryChange = { search = it }, placeholder = "Search assigned students or courses...")
         if (filtered.isEmpty()) {
             EmptyStateCard(
                 icon = Icons.Outlined.School,
                 title = "No students assigned yet",
-                description = "Once the administrator assigns students to you, their progress, schedule, and homework will appear here."
+                description = "Once the administrator pairs students with you, their credited hours, schedule, chat, and homework will appear here."
             )
         } else {
             filtered.forEach { asg ->
@@ -179,6 +240,8 @@ fun TeacherMyStudentsScreen(
                 } else 0
                 val stuHw = state.homework.filter { it.studentId == asg.studentId && it.courseId == asg.courseId }
                 val hwDone = stuHw.count { it.status == "COMPLETED" }
+                val stuBalance = state.hourBalances.firstOrNull { it.studentId == asg.studentId }
+                val stuAvail = state.availabilities.firstOrNull { it.userId == asg.studentId }
 
                 OctaveCard(modifier = Modifier.fillMaxWidth()) {
                     Row(
@@ -187,20 +250,41 @@ fun TeacherMyStudentsScreen(
                         verticalAlignment = Alignment.Top
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(asg.studentName, style = MaterialTheme.typography.titleMedium)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(asg.studentName, style = MaterialTheme.typography.titleMedium)
+                                VerifiedRoleBadge(role = UserRole.STUDENT)
+                            }
                             Text(asg.courseName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         StatusPill(text = asg.status)
                     }
                     Spacer(Modifier.height(10.dp))
+                    StudentHoursSummaryStrip(balance = stuBalance)
+                    if (stuAvail != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Student Avail: Mon–Fri ${stuAvail.monday} • Sat ${stuAvail.saturday} • Sun ${stuAvail.sunday}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Upcoming: $upcoming", style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily))
-                        Text("Done: $completed", style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily))
-                        Text("Att: $attPct%", style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily), color = OctaveEmerald)
-                        Text("HW: $hwDone/${stuHw.size}", style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily), color = OctaveViolet600)
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("Up: $upcoming", style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily))
+                            Text("Done: $completed", style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily))
+                            Text("Att: $attPct%", style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily), color = OctaveEmerald)
+                            Text("HW: $hwDone/${stuHw.size}", style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily), color = OctaveViolet600)
+                        }
+                        OutlinedButton(onClick = onOpenChat, shape = RoundedCornerShape(10.dp)) {
+                            Icon(Icons.AutoMirrored.Outlined.Chat, contentDescription = "Chat", modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Chat")
+                        }
                     }
                 }
             }
@@ -212,7 +296,7 @@ fun TeacherMyStudentsScreen(
 fun StudentDashboardScreen(
     account: UserAccount,
     state: OctaveDashboardState,
-    onNavigate: (String) -> Unit
+    onNavigate: (tab: String, filter: String?) -> Unit
 ) {
     val context = LocalContext.current
     val todayStr = remember {
@@ -227,20 +311,60 @@ fun StudentDashboardScreen(
     val attendedCount = state.attendance.count { it.status == "PRESENT" || it.status == "LATE" }
     val pendingHw = state.homework.count { it.status in listOf("ASSIGNED", "PENDING", "REVISION_REQUIRED", "OVERDUE") }
     val completedHw = state.homework.count { it.status == "COMPLETED" }
+    val myBalance = state.hourBalances.firstOrNull { it.studentId == account.uid }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        SectionHeader(
-            title = "Hello, ${account.fullName}",
-            subtitle = "Your personal Octave Tutors learning space"
-        )
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Hello, ${account.fullName}", style = MaterialTheme.typography.headlineSmall)
+                VerifiedRoleBadge(role = UserRole.STUDENT, status = account.status)
+            }
+            Text(
+                "Your personal Octave Tutors learning space",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        // Enrolled / Utilized / Remaining Hours Card
+        OctaveCard(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("My Study Hours Balance", style = MaterialTheme.typography.titleMedium)
+                OutlinedButton(onClick = { onNavigate("classes", "UPCOMING") }, shape = RoundedCornerShape(10.dp)) {
+                    Text("Request Session")
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            StudentHoursSummaryStrip(balance = myBalance)
+        }
 
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            KpiMetricCard("Upcoming Classes", upcomingClasses.size.toString(), Icons.Outlined.CalendarMonth, OctaveNavy800, modifier = Modifier.weight(1f))
-            KpiMetricCard("Completed", completedClasses.toString(), Icons.Outlined.CheckCircle, OctaveEmerald, modifier = Modifier.weight(1f))
+            KpiMetricCard(
+                "Upcoming Classes", upcomingClasses.size.toString(), Icons.Outlined.CalendarMonth, OctaveNavy800,
+                onClick = { onNavigate("classes", "UPCOMING") },
+                modifier = Modifier.weight(1f)
+            )
+            KpiMetricCard(
+                "Completed", completedClasses.toString(), Icons.Outlined.CheckCircle, OctaveEmerald,
+                onClick = { onNavigate("classes", "COMPLETED") },
+                modifier = Modifier.weight(1f)
+            )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            KpiMetricCard("Attended", attendedCount.toString(), Icons.Outlined.FactCheck, OctaveSky, modifier = Modifier.weight(1f))
-            KpiMetricCard("Pending Homework", pendingHw.toString(), Icons.Outlined.Grading, OctaveAmber, "$completedHw completed", modifier = Modifier.weight(1f))
+            KpiMetricCard(
+                "Attended", attendedCount.toString(), Icons.Outlined.FactCheck, OctaveSky,
+                onClick = { onNavigate("progress", null) },
+                modifier = Modifier.weight(1f)
+            )
+            KpiMetricCard(
+                "Pending Homework", pendingHw.toString(), Icons.Outlined.Grading, OctaveAmber, "$completedHw completed",
+                onClick = { onNavigate("homework", "ASSIGNED") },
+                modifier = Modifier.weight(1f)
+            )
         }
 
         val nextClass = upcomingClasses.firstOrNull()
@@ -255,10 +379,7 @@ fun StudentDashboardScreen(
                 )
             } else {
                 Text(nextClass.title, style = MaterialTheme.typography.titleLarge)
-                Text(
-                    "${nextClass.courseName} with ${nextClass.teacherName}",
-                    style = MaterialTheme.typography.bodyMedium
-                )
+                Text("${nextClass.courseName} with ${nextClass.teacherName}", style = MaterialTheme.typography.bodyMedium)
                 Text(
                     "${nextClass.sessionDate} • ${nextClass.startTime}–${nextClass.endTime} ${nextClass.timeZone}",
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
@@ -268,9 +389,7 @@ fun StudentDashboardScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (nextClass.hasValidMeetUrl) {
                         Button(
-                            onClick = {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(nextClass.meetUrl!!)))
-                            },
+                            onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(nextClass.meetUrl!!))) },
                             colors = ButtonDefaults.buttonColors(containerColor = OctaveEmerald),
                             shape = RoundedCornerShape(12.dp)
                         ) {
@@ -281,7 +400,7 @@ fun StudentDashboardScreen(
                     } else {
                         StatusPill(text = nextClass.meetStatusEnum.label, tone = nextClass.meetStatus)
                     }
-                    OutlinedButton(onClick = { onNavigate("classes") }, shape = RoundedCornerShape(12.dp)) {
+                    OutlinedButton(onClick = { onNavigate("classes", "UPCOMING") }, shape = RoundedCornerShape(12.dp)) {
                         Text("All Classes")
                     }
                 }
@@ -290,7 +409,16 @@ fun StudentDashboardScreen(
 
         if (state.assignments.isNotEmpty()) {
             OctaveCard(modifier = Modifier.fillMaxWidth()) {
-                Text("My Assigned Teachers & Courses", style = MaterialTheme.typography.titleMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("My Assigned Teachers & Courses", style = MaterialTheme.typography.titleMedium)
+                    OutlinedButton(onClick = { onNavigate("chat", null) }, shape = RoundedCornerShape(10.dp)) {
+                        Text("Open Chat")
+                    }
+                }
                 Spacer(Modifier.height(8.dp))
                 state.assignments.forEach { asg ->
                     Row(
@@ -300,7 +428,10 @@ fun StudentDashboardScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(asg.courseName, style = MaterialTheme.typography.titleSmall)
-                            Text("Tutor: ${asg.teacherName}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Tutor: ${asg.teacherName}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                VerifiedRoleBadge(role = UserRole.TEACHER)
+                            }
                         }
                         StatusPill(text = asg.status)
                     }
@@ -313,6 +444,7 @@ fun StudentDashboardScreen(
 
 @Composable
 fun StudentProgressScreen(
+    account: UserAccount,
     state: OctaveDashboardState
 ) {
     val totalSessions = state.sessions.size
@@ -325,6 +457,7 @@ fun StudentProgressScreen(
     val submittedHw = state.homework.count { it.status in listOf("SUBMITTED", "UNDER_REVIEW", "COMPLETED") }
     val completedHw = state.homework.count { it.status == "COMPLETED" }
     val hwPct = if (totalHw > 0) (completedHw * 100) / totalHw else 0
+    val myBalance = state.hourBalances.firstOrNull { it.studentId == account.uid }
 
     val monthlyActivity = state.sessions
         .filter { it.status != "CANCELLED" }
@@ -337,8 +470,13 @@ fun StudentProgressScreen(
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         SectionHeader(
             title = "My Academic Progress",
-            subtitle = "Private personal performance summary"
+            subtitle = "Private personal performance & credited hours summary"
         )
+        OctaveCard(modifier = Modifier.fillMaxWidth()) {
+            Text("Hours Enrolled, Utilized & Remaining", style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.height(8.dp))
+            StudentHoursSummaryStrip(balance = myBalance)
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             KpiMetricCard("Attendance", "$attPct%", Icons.Outlined.FactCheck, OctaveEmerald, "$attended attended • $missed missed", modifier = Modifier.weight(1f))
             KpiMetricCard("Homework", "$hwPct%", Icons.Outlined.Grading, OctaveViolet600, "$completedHw/$totalHw completed", modifier = Modifier.weight(1f))

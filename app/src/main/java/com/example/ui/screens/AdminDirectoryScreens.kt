@@ -8,10 +8,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AssignmentInd
 import androidx.compose.material.icons.outlined.Book
@@ -28,7 +28,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -36,6 +35,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,8 +46,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.data.model.Course
 import com.example.data.model.DEFAULT_TIMEZONE
-import com.example.data.model.TeacherAvailability
+import com.example.data.model.StudentHourBalance
 import com.example.data.model.UserAccount
+import com.example.data.model.UserAvailability
 import com.example.data.model.UserRole
 import com.example.ui.components.BarDatum
 import com.example.ui.components.ChartPalette
@@ -63,6 +64,8 @@ import com.example.ui.components.OctaveSearchBar
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SelectorDropdown
 import com.example.ui.components.StatusPill
+import com.example.ui.components.StudentHoursSummaryStrip
+import com.example.ui.components.VerifiedRoleBadge
 import com.example.ui.components.VerticalBarChartCard
 import com.example.ui.theme.OctaveAmber
 import com.example.ui.theme.OctaveEmerald
@@ -77,11 +80,10 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AdminDashboardScreen(
     state: OctaveDashboardState,
-    onQuickNavigate: (String) -> Unit
+    onQuickNavigate: (tab: String, filter: String?) -> Unit
 ) {
     val students = state.users.filter { it.role == "STUDENT" }
     val teachers = state.users.filter { it.role == "TEACHER" }
@@ -100,26 +102,27 @@ fun AdminDashboardScreen(
     val upcomingSessions = state.sessions.count { it.sessionDate >= todayStr && it.status == "SCHEDULED" }
     val completedSessions = state.sessions.count { it.status == "COMPLETED" }
     val cancelledSessions = state.sessions.count { it.status == "CANCELLED" }
+    val pendingSessionRequests = state.sessions.count { it.status == "PENDING_CONFIRMATION" }
     val pendingHwReviews = state.homework.count { it.status == "SUBMITTED" || it.status == "UNDER_REVIEW" }
+    val openHelpCount = state.helpRequests.count { it.status == "OPEN" }
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         SectionHeader(
             title = "Executive Overview",
-            subtitle = "Real-time academy metrics synced from Firestore"
+            subtitle = "Tap any metric card to inspect live records"
         )
 
-        // 12 KPI Overview Grid (2 columns compact, wraps smoothly on wide screens)
         val metrics = listOf(
-            MetricSpec("Total Students", students.size.toString(), "$activeStudents active", Icons.Outlined.School, OctaveNavy800),
-            MetricSpec("Pending Students", pendingStudents.toString(), "Awaiting approval", Icons.Outlined.HourglassEmpty, OctaveAmber),
-            MetricSpec("Total Teachers", teachers.size.toString(), "$activeTeachers active", Icons.Outlined.SupervisorAccount, OctaveViolet600),
-            MetricSpec("Pending Teachers", pendingTeachers.toString(), "Awaiting approval", Icons.Outlined.AssignmentInd, OctaveAmber),
-            MetricSpec("Active Courses", activeCourses.toString(), "${state.courses.size} total", Icons.Outlined.Book, OctaveSky),
-            MetricSpec("Today's Sessions", todaySessions.toString(), todayStr, Icons.Outlined.Schedule, OctaveEmerald),
-            MetricSpec("Upcoming Sessions", upcomingSessions.toString(), "Scheduled ahead", Icons.Outlined.CalendarMonth, OctaveNavy800),
-            MetricSpec("Completed Sessions", completedSessions.toString(), "Delivered classes", Icons.Outlined.CheckCircle, OctaveEmerald),
-            MetricSpec("Cancelled Sessions", cancelledSessions.toString(), "Cancelled", Icons.Outlined.EventBusy, OctaveRose),
-            MetricSpec("Pending Reviews", pendingHwReviews.toString(), "Homework to grade", Icons.Outlined.Grading, OctaveViolet600)
+            MetricSpec("Total Students", students.size.toString(), "$activeStudents active", Icons.Outlined.School, OctaveNavy800, "students", "ALL"),
+            MetricSpec("Pending Students", pendingStudents.toString(), "Awaiting approval", Icons.Outlined.HourglassEmpty, OctaveAmber, "students", "PENDING_APPROVAL"),
+            MetricSpec("Total Teachers", teachers.size.toString(), "$activeTeachers active", Icons.Outlined.SupervisorAccount, OctaveViolet600, "teachers", "ALL"),
+            MetricSpec("Pending Teachers", pendingTeachers.toString(), "Awaiting approval", Icons.Outlined.AssignmentInd, OctaveAmber, "teachers", "PENDING_APPROVAL"),
+            MetricSpec("Active Courses", activeCourses.toString(), "${state.courses.size} total", Icons.Outlined.Book, OctaveSky, "courses", null),
+            MetricSpec("Today's Sessions", todaySessions.toString(), todayStr, Icons.Outlined.Schedule, OctaveEmerald, "sessions", "TODAY"),
+            MetricSpec("Upcoming Sessions", upcomingSessions.toString(), "Scheduled ahead", Icons.Outlined.CalendarMonth, OctaveNavy800, "sessions", "UPCOMING"),
+            MetricSpec("Completed Sessions", completedSessions.toString(), "Delivered classes", Icons.Outlined.CheckCircle, OctaveEmerald, "sessions", "COMPLETED"),
+            MetricSpec("Cancelled Sessions", cancelledSessions.toString(), "Cancelled", Icons.Outlined.EventBusy, OctaveRose, "sessions", "CANCELLED"),
+            MetricSpec("Pending Reviews", pendingHwReviews.toString(), "Homework to grade", Icons.Outlined.Grading, OctaveViolet600, "homework", "SUBMITTED")
         )
 
         metrics.chunked(2).forEach { rowItems ->
@@ -134,6 +137,7 @@ fun AdminDashboardScreen(
                         subtitle = m.subtitle,
                         icon = m.icon,
                         accentColor = m.color,
+                        onClick = { onQuickNavigate(m.targetTab, m.targetFilter) },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -157,16 +161,64 @@ fun AdminDashboardScreen(
                         )
                     }
                     Button(
-                        onClick = { onQuickNavigate(if (pendingStudents > 0) "students" else "teachers") },
+                        onClick = {
+                            onQuickNavigate(
+                                if (pendingStudents > 0) "students" else "teachers",
+                                "PENDING_APPROVAL"
+                            )
+                        },
                         shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text("Review")
-                    }
+                    ) { Text("Review") }
                 }
             }
         }
 
-        // Charts from Real Database Data
+        if (pendingSessionRequests > 0) {
+            OctaveCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Student Session Requests", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "$pendingSessionRequests session request(s) awaiting Teacher & Admin approval.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Button(
+                        onClick = { onQuickNavigate("sessions", "PENDING_APPROVAL") },
+                        shape = RoundedCornerShape(12.dp)
+                    ) { Text("Approve") }
+                }
+            }
+        }
+
+        if (openHelpCount > 0) {
+            OctaveCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Open Help Desk Messages", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "$openHelpCount message(s) from teachers or students need a reply.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { onQuickNavigate("help", null) },
+                        shape = RoundedCornerShape(12.dp)
+                    ) { Text("Open Help") }
+                }
+            }
+        }
+
         val sessionsByMonth = state.sessions
             .groupBy { it.sessionDate.take(7).ifBlank { "Other" } }
             .entries.sortedBy { it.key }.takeLast(6)
@@ -222,7 +274,7 @@ fun AdminDashboardScreen(
         val hwDone = state.homework.count { it.status == "COMPLETED" }.toFloat()
         val hwSub = state.homework.count { it.status == "SUBMITTED" || it.status == "UNDER_REVIEW" }.toFloat()
         val hwRev = state.homework.count { it.status == "REVISION_REQUIRED" }.toFloat()
-        val hwOpen = state.homework.count { it.status == "ASSIGNED" || it.status == "PENDING" || it.status == "OVERDUE" }.toFloat()
+        val hwOpen = state.homework.count { it.status in listOf("ASSIGNED", "PENDING", "OVERDUE") }.toFloat()
         DonutBreakdownCard(
             title = "Homework Completion",
             subtitle = "Submission & review status distribution",
@@ -242,22 +294,48 @@ private data class MetricSpec(
     val value: String,
     val subtitle: String,
     val icon: androidx.compose.ui.graphics.vector.ImageVector,
-    val color: androidx.compose.ui.graphics.Color
+    val color: androidx.compose.ui.graphics.Color,
+    val targetTab: String,
+    val targetFilter: String?
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AdminUsersManagementScreen(
     roleFilter: UserRole,
     state: OctaveDashboardState,
-    viewModel: OctaveViewModel
+    viewModel: OctaveViewModel,
+    initialStatusFilter: String = "ALL"
 ) {
     var search by remember { mutableStateOf("") }
-    var statusFilter by remember { mutableStateOf("ALL") }
+    var statusFilter by remember { mutableStateOf(initialStatusFilter) }
     var showAddDialog by remember { mutableStateOf(false) }
     var confirmActionUser by remember { mutableStateOf<Pair<UserAccount, String>?>(null) }
     var editingAvailabilityFor by remember { mutableStateOf<UserAccount?>(null) }
+    var creditHoursTarget by remember { mutableStateOf<UserAccount?>(null) }
+    var enrollStudentTarget by remember { mutableStateOf<UserAccount?>(null) }
+    var pairTarget by remember { mutableStateOf<UserAccount?>(null) }
+    var postApproveStudent by remember { mutableStateOf<UserAccount?>(null) }
 
-    val roleUsers = state.users.filter { it.role == roleFilter.name }
+    LaunchedEffect(initialStatusFilter) {
+        if (initialStatusFilter.isNotBlank()) statusFilter = initialStatusFilter
+    }
+
+    val activeTeachers = state.users.filter { it.role == "TEACHER" && it.status == "ACTIVE" }
+    val activeStudents = state.users.filter { it.role == "STUDENT" && it.status == "ACTIVE" }
+    val activeCourses = state.courses.filter { it.status == "ACTIVE" }
+
+    // Sort with latest registered or enrolled on top
+    val roleUsers = state.users
+        .filter { it.role == roleFilter.name }
+        .sortedByDescending { u ->
+            val regSec = u.createdAt?.seconds ?: 0L
+            val enrSec = if (roleFilter == UserRole.STUDENT) {
+                state.enrollments.filter { it.studentId == u.uid }.maxOfOrNull { it.createdAt?.seconds ?: 0L } ?: 0L
+            } else 0L
+            maxOf(regSec, enrSec)
+        }
+
     val filtered = roleUsers.filter { u ->
         val matchesStatus = statusFilter == "ALL" || u.status == statusFilter
         val q = search.trim().lowercase()
@@ -275,7 +353,7 @@ fun AdminUsersManagementScreen(
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SectionHeader(
             title = title,
-            subtitle = "${roleUsers.size} total • ${roleUsers.count { it.status == "PENDING_APPROVAL" }} pending approval",
+            subtitle = "${roleUsers.size} total (newest on top) • ${roleUsers.count { it.status == "PENDING_APPROVAL" }} pending",
             actionLabel = addLabel,
             actionTestTag = "add_${roleFilter.name.lowercase()}_button",
             onAction = { showAddDialog = true }
@@ -311,7 +389,10 @@ fun AdminUsersManagementScreen(
                     (roleFilter == UserRole.TEACHER && it.teacherId == user.uid) ||
                         (roleFilter == UserRole.STUDENT && it.studentId == user.uid)
                 }
-                val availability = state.availabilities.firstOrNull { it.teacherId == user.uid }
+                val availability = state.availabilities.firstOrNull { it.userId == user.uid }
+                val hourBalance = if (roleFilter == UserRole.STUDENT) {
+                    state.hourBalances.firstOrNull { it.studentId == user.uid }
+                } else null
 
                 OctaveCard(modifier = Modifier.fillMaxWidth()) {
                     Row(
@@ -320,7 +401,13 @@ fun AdminUsersManagementScreen(
                         verticalAlignment = Alignment.Top
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(user.fullName, style = MaterialTheme.typography.titleMedium)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(user.fullName, style = MaterialTheme.typography.titleMedium)
+                                VerifiedRoleBadge(role = roleFilter, status = user.status)
+                            }
                             Text(
                                 user.email,
                                 style = MaterialTheme.typography.bodySmall,
@@ -338,6 +425,10 @@ fun AdminUsersManagementScreen(
                         if (!user.parentEmail.isNullOrBlank()) {
                             Text("Parent Email: ${user.parentEmail}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                        if (user.status == "ACTIVE") {
+                            Spacer(Modifier.height(8.dp))
+                            StudentHoursSummaryStrip(balance = hourBalance)
+                        }
                     } else {
                         if (!user.subjectExpertise.isNullOrBlank()) {
                             Text("Expertise: ${user.subjectExpertise}", style = MaterialTheme.typography.bodySmall)
@@ -346,15 +437,23 @@ fun AdminUsersManagementScreen(
                             Text(user.bio, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
+
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "${userAssignments.size} assignment(s) • $userSessions session(s) • OTP ${if (user.emailOtpVerified) "verified" else "pending"}",
+                        text = "${userAssignments.size} pair(s) • $userSessions session(s) • OTP ${if (user.emailOtpVerified) "verified" else "pending"}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (availability != null) {
+                        Text(
+                            "Availability: Mon–Fri ${availability.monday} • Sat ${availability.saturday} • Sun ${availability.sunday}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
 
                     if (roleFilter == UserRole.TEACHER && user.status == "ACTIVE") {
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(8.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -366,24 +465,22 @@ fun AdminUsersManagementScreen(
                                 onCheckedChange = { viewModel.adminToggleTeacherScheduling(user, it) }
                             )
                         }
-                        if (availability != null) {
-                            Text(
-                                "Mon–Fri: ${availability.monday} • Sat: ${availability.saturday} • Sun: ${availability.sunday}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
                     }
 
                     Spacer(Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         when (user.status) {
                             "PENDING_APPROVAL" -> {
                                 Button(
-                                    onClick = { viewModel.adminUpdateUserStatus(user, "ACTIVE") },
+                                    onClick = {
+                                        viewModel.adminUpdateUserStatus(user, "ACTIVE")
+                                        if (roleFilter == UserRole.STUDENT) {
+                                            postApproveStudent = user.copy(status = "ACTIVE")
+                                        }
+                                    },
                                     shape = RoundedCornerShape(10.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = OctaveEmerald),
                                     modifier = Modifier.testTag("approve_user_${user.uid}")
@@ -394,12 +491,34 @@ fun AdminUsersManagementScreen(
                                 ) { Text("Reject", color = OctaveRose) }
                             }
                             "ACTIVE" -> {
-                                if (roleFilter == UserRole.TEACHER) {
+                                if (roleFilter == UserRole.STUDENT) {
+                                    Button(
+                                        onClick = { enrollStudentTarget = user },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.testTag("quick_enroll_${user.uid}")
+                                    ) { Text("Enroll") }
                                     OutlinedButton(
-                                        onClick = { editingAvailabilityFor = user },
-                                        shape = RoundedCornerShape(10.dp)
-                                    ) { Text("Availability") }
+                                        onClick = { pairTarget = user },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.testTag("quick_pair_${user.uid}")
+                                    ) { Text("Assign Teacher") }
+                                    OutlinedButton(
+                                        onClick = { creditHoursTarget = user },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.testTag("credit_hours_${user.uid}")
+                                    ) { Text("Credit Hours") }
+                                } else {
+                                    Button(
+                                        onClick = { pairTarget = user },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.testTag("pair_student_${user.uid}")
+                                    ) { Text("Pair Student") }
                                 }
+                                OutlinedButton(
+                                    onClick = { editingAvailabilityFor = user },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.testTag("set_availability_${user.uid}")
+                                ) { Text("Availability") }
                                 OutlinedButton(
                                     onClick = { confirmActionUser = user to "SUSPENDED" },
                                     shape = RoundedCornerShape(10.dp)
@@ -429,6 +548,151 @@ fun AdminUsersManagementScreen(
         )
     }
 
+    // Post-create or post-approve student onboarding prompt (Enroll / Assign / Credit Hours)
+    val onboardStudent = state.recentlyCreatedStudent ?: postApproveStudent
+    if (onboardStudent != null && roleFilter == UserRole.STUDENT) {
+        AlertDialog(
+            onDismissRequest = {
+                viewModel.clearRecentlyCreatedStudent()
+                postApproveStudent = null
+            },
+            title = { Text("Next Steps for ${onboardStudent.fullName}") },
+            text = {
+                Text("Student account is active! Choose a quick action below to enroll in a course, pair with a teacher, credit hours, or set availability.")
+            },
+            confirmButton = {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Button(onClick = {
+                        val s = onboardStudent
+                        viewModel.clearRecentlyCreatedStudent()
+                        postApproveStudent = null
+                        enrollStudentTarget = s
+                    }) { Text("Enroll Course") }
+                    Button(onClick = {
+                        val s = onboardStudent
+                        viewModel.clearRecentlyCreatedStudent()
+                        postApproveStudent = null
+                        pairTarget = s
+                    }) { Text("Assign Teacher") }
+                    OutlinedButton(onClick = {
+                        val s = onboardStudent
+                        viewModel.clearRecentlyCreatedStudent()
+                        postApproveStudent = null
+                        creditHoursTarget = s
+                    }) { Text("Credit Hours") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    viewModel.clearRecentlyCreatedStudent()
+                    postApproveStudent = null
+                }) { Text("Done") }
+            }
+        )
+    }
+
+    creditHoursTarget?.let { student ->
+        CreditHoursDialog(
+            student = student,
+            balance = state.hourBalances.firstOrNull { it.studentId == student.uid },
+            onDismiss = { creditHoursTarget = null },
+            onCredit = { hrs ->
+                viewModel.adminCreditStudentHours(student, hrs)
+                creditHoursTarget = null
+            }
+        )
+    }
+
+    enrollStudentTarget?.let { student ->
+        var selectedCourse by remember { mutableStateOf(activeCourses.firstOrNull()) }
+        AlertDialog(
+            onDismissRequest = { enrollStudentTarget = null },
+            title = { Text("Enroll ${student.fullName}") },
+            text = {
+                if (activeCourses.isEmpty()) {
+                    Text("Create an active course first before enrolling students.")
+                } else {
+                    SelectorDropdown(
+                        label = "Select Course",
+                        selectedLabel = selectedCourse?.name ?: "Select course",
+                        options = activeCourses,
+                        optionLabel = { "${it.name} (${it.subject})" },
+                        onSelect = { selectedCourse = it }
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        selectedCourse?.let { viewModel.enrollStudent(student, it) }
+                        enrollStudentTarget = null
+                    },
+                    enabled = selectedCourse != null
+                ) { Text("Enroll") }
+            },
+            dismissButton = { TextButton(onClick = { enrollStudentTarget = null }) { Text("Cancel") } }
+        )
+    }
+
+    pairTarget?.let { target ->
+        val isStudentTarget = target.roleEnum == UserRole.STUDENT
+        var chosenTeacher by remember { mutableStateOf(if (isStudentTarget) activeTeachers.firstOrNull() else target) }
+        var chosenStudent by remember { mutableStateOf(if (isStudentTarget) target else activeStudents.firstOrNull()) }
+        var chosenCourse by remember { mutableStateOf(activeCourses.firstOrNull()) }
+
+        AlertDialog(
+            onDismissRequest = { pairTarget = null },
+            title = { Text(if (isStudentTarget) "Assign Teacher to ${target.fullName}" else "Pair Student with ${target.fullName}") },
+            text = {
+                if (activeTeachers.isEmpty() || activeStudents.isEmpty() || activeCourses.isEmpty()) {
+                    Text("Make sure you have at least 1 active teacher, 1 active student, and 1 active course.")
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (isStudentTarget) {
+                            SelectorDropdown(
+                                label = "Teacher",
+                                selectedLabel = chosenTeacher?.fullName ?: "Select teacher",
+                                options = activeTeachers,
+                                optionLabel = { it.fullName },
+                                onSelect = { chosenTeacher = it }
+                            )
+                        } else {
+                            SelectorDropdown(
+                                label = "Student",
+                                selectedLabel = chosenStudent?.fullName ?: "Select student",
+                                options = activeStudents,
+                                optionLabel = { it.fullName },
+                                onSelect = { chosenStudent = it }
+                            )
+                        }
+                        SelectorDropdown(
+                            label = "Course",
+                            selectedLabel = chosenCourse?.name ?: "Select course",
+                            options = activeCourses,
+                            optionLabel = { it.name },
+                            onSelect = { chosenCourse = it }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val t = chosenTeacher
+                        val s = chosenStudent
+                        val c = chosenCourse
+                        if (t != null && s != null && c != null) {
+                            viewModel.assignTeacherToStudent(t, s, c)
+                            pairTarget = null
+                        }
+                    },
+                    enabled = chosenTeacher != null && chosenStudent != null && chosenCourse != null
+                ) { Text("Pair & Notify") }
+            },
+            dismissButton = { TextButton(onClick = { pairTarget = null }) { Text("Cancel") } }
+        )
+    }
+
     confirmActionUser?.let { (target, targetStatus) ->
         ConfirmDestructiveDialog(
             title = "${targetStatus.lowercase().replaceFirstChar { it.uppercase() }} ${target.fullName}?",
@@ -442,19 +706,73 @@ fun AdminUsersManagementScreen(
         )
     }
 
-    editingAvailabilityFor?.let { teacher ->
-        val existing = state.availabilities.firstOrNull { it.teacherId == teacher.uid }
-            ?: TeacherAvailability(teacherId = teacher.uid, teacherName = teacher.fullName, timeZone = DEFAULT_TIMEZONE)
+    editingAvailabilityFor?.let { targetUser ->
+        val existing = state.availabilities.firstOrNull { it.userId == targetUser.uid }
+            ?: UserAvailability(
+                userId = targetUser.uid,
+                userName = targetUser.fullName,
+                userRole = targetUser.role,
+                timeZone = targetUser.preferredTimeZone.ifBlank { DEFAULT_TIMEZONE }
+            )
         AvailabilityEditorDialog(
             initial = existing,
             isAdmin = true,
             onDismiss = { editingAvailabilityFor = null },
             onSave = { updated ->
-                viewModel.saveAvailability(updated, isAdminSave = true)
+                viewModel.saveUserAvailability(updated, isAdminSave = true)
                 editingAvailabilityFor = null
             }
         )
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CreditHoursDialog(
+    student: UserAccount,
+    balance: StudentHourBalance?,
+    onDismiss: () -> Unit,
+    onCredit: (Double) -> Unit
+) {
+    var hoursText by remember { mutableStateOf("10") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Credit Hours — ${student.fullName}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                StudentHoursSummaryStrip(balance = balance)
+                Text(
+                    "Only Admin can credit study hours. Sessions can only be scheduled while remaining hours are available.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("1", "5", "10", "20").forEach { preset ->
+                        OutlinedButton(
+                            onClick = { hoursText = preset },
+                            shape = RoundedCornerShape(10.dp)
+                        ) { Text("+${preset}h") }
+                    }
+                }
+                OutlinedTextField(
+                    value = hoursText,
+                    onValueChange = { hoursText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                    label = { Text("Hours to Credit (e.g. 10 or 2.5)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            val parsed = hoursText.toDoubleOrNull() ?: 0.0
+            Button(
+                onClick = { onCredit(parsed) },
+                enabled = parsed > 0.0
+            ) { Text("Credit Hours") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
 }
 
 @Composable
@@ -475,9 +793,12 @@ private fun AddUserDialog(
         onDismissRequest = onDismiss,
         title = { Text("Add ${if (role == UserRole.TEACHER) "Teacher" else "Student"}") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Full Name *") }, singleLine = true)
-                OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Email Address *") }, singleLine = true)
+                OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Email Address * (checked for duplicates)") }, singleLine = true)
                 if (role == UserRole.STUDENT) {
                     OutlinedTextField(value = parentEmail, onValueChange = { parentEmail = it }, label = { Text("Parent Email") }, singleLine = true)
                     OutlinedTextField(value = courseInterest, onValueChange = { courseInterest = it }, label = { Text("Course Interest") }, singleLine = true)
@@ -503,10 +824,10 @@ private fun AddUserDialog(
 
 @Composable
 fun AvailabilityEditorDialog(
-    initial: TeacherAvailability,
+    initial: UserAvailability,
     isAdmin: Boolean,
     onDismiss: () -> Unit,
-    onSave: (TeacherAvailability) -> Unit
+    onSave: (UserAvailability) -> Unit
 ) {
     var mon by remember { mutableStateOf(initial.monday) }
     var tue by remember { mutableStateOf(initial.tuesday) }
@@ -519,10 +840,22 @@ fun AvailabilityEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (isAdmin) "Weekly Availability — ${initial.teacherName}" else "Request Availability Update") },
+        title = {
+            Text(
+                if (isAdmin) "Weekly Availability — ${initial.userName} (${initial.userRole.lowercase().replaceFirstChar { it.uppercase() }})"
+                else "Request Availability Update"
+            )
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Format: HH:mm-HH:mm (e.g. 15:00-21:00) or Unavailable", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    "Format: HH:mm-HH:mm (e.g. 15:00-21:00) or Unavailable",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 if (isAdmin) {
                     OutlinedTextField(value = mon, onValueChange = { mon = it }, label = { Text("Monday") }, singleLine = true)
                     OutlinedTextField(value = tue, onValueChange = { tue = it }, label = { Text("Tuesday") }, singleLine = true)
@@ -546,13 +879,13 @@ fun AvailabilityEditorDialog(
                 onClick = {
                     onSave(
                         initial.copy(
-                            monday = mon,
-                            tuesday = tue,
-                            wednesday = wed,
-                            thursday = thu,
-                            friday = fri,
-                            saturday = sat,
-                            sunday = sun,
+                            monday = mon.trim(),
+                            tuesday = tue.trim(),
+                            wednesday = wed.trim(),
+                            thursday = thu.trim(),
+                            friday = fri.trim(),
+                            saturday = sat.trim(),
+                            sunday = sun.trim(),
                             pendingChangeNote = requestNote.takeIf { it.isNotBlank() }
                         )
                     )
@@ -705,7 +1038,7 @@ fun AdminEnrollmentsAndAssignmentsScreen(
                 onClick = { showAssignDialog = true },
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.weight(1f).testTag("assign_teacher_student_button")
-            ) { Text("Assign Teacher") }
+            ) { Text("Pair Teacher & Student") }
             OutlinedButton(
                 onClick = { showEnrollDialog = true },
                 shape = RoundedCornerShape(12.dp),
@@ -718,13 +1051,14 @@ fun AdminEnrollmentsAndAssignmentsScreen(
         if (filteredAssignments.isEmpty()) {
             EmptyStateCard(
                 icon = Icons.Outlined.Group,
-                title = "No teacher-student assignments yet",
-                description = "Link active teachers with students and courses to unlock their isolated dashboards and scheduling.",
-                actionLabel = "Assign Teacher to Student",
+                title = "No teacher-student pairs yet",
+                description = "Pair active teachers with students and courses to unlock scheduling, hours tracking, and private chat.",
+                actionLabel = "Pair Teacher & Student",
                 onAction = { showAssignDialog = true }
             )
         } else {
             filteredAssignments.forEach { assignment ->
+                val stuBalance = state.hourBalances.firstOrNull { it.studentId == assignment.studentId }
                 OctaveCard(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -733,18 +1067,23 @@ fun AdminEnrollmentsAndAssignmentsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(assignment.courseName, style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                "Teacher: ${assignment.teacherName}",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                            Text(
-                                "Student: ${assignment.studentName}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Teacher: ${assignment.teacherName}", style = MaterialTheme.typography.bodySmall)
+                                VerifiedRoleBadge(role = UserRole.TEACHER)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    "Student: ${assignment.studentName}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                VerifiedRoleBadge(role = UserRole.STUDENT)
+                            }
                         }
                         StatusPill(text = assignment.status)
                     }
+                    Spacer(Modifier.height(8.dp))
+                    StudentHoursSummaryStrip(balance = stuBalance)
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (assignment.status == "ACTIVE") {
@@ -775,10 +1114,10 @@ fun AdminEnrollmentsAndAssignmentsScreen(
 
         AlertDialog(
             onDismissRequest = { showAssignDialog = false },
-            title = { Text("Assign Teacher to Student") },
+            title = { Text("Pair Teacher & Student") },
             text = {
                 if (activeTeachers.isEmpty() || activeStudents.isEmpty() || activeCourses.isEmpty()) {
-                    Text("You need at least 1 active teacher, 1 active student, and 1 active course before creating an assignment.")
+                    Text("You need at least 1 active teacher, 1 active student, and 1 active course before creating a pair.")
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         SelectorDropdown(
@@ -817,7 +1156,7 @@ fun AdminEnrollmentsAndAssignmentsScreen(
                         }
                     },
                     enabled = selectedTeacher != null && selectedStudent != null && selectedCourse != null
-                ) { Text("Assign") }
+                ) { Text("Pair & Notify") }
             },
             dismissButton = { TextButton(onClick = { showAssignDialog = false }) { Text("Cancel") } }
         )

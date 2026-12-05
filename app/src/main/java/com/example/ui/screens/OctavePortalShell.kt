@@ -24,6 +24,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Book
@@ -41,6 +43,7 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SupervisorAccount
+import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.CalendarMonth
@@ -56,6 +59,7 @@ import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SupervisorAccount
+import androidx.compose.material.icons.outlined.SupportAgent
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DrawerValue
@@ -99,8 +103,10 @@ import com.example.R
 import com.example.data.model.UserAccount
 import com.example.data.model.UserRole
 import com.example.ui.components.ErrorBanner
+import com.example.ui.components.OctaveLoveFooter
 import com.example.ui.components.OfflineBanner
 import com.example.ui.components.StatusPill
+import com.example.ui.components.VerifiedRoleBadge
 import com.example.ui.theme.OctaveNavy800
 import com.example.ui.viewmodel.OctaveDashboardState
 import com.example.ui.viewmodel.OctaveViewModel
@@ -125,9 +131,15 @@ fun OctavePortalShell(
     val role = account.roleEnum
     val destinations = remember(role) { destinationsForRole(role) }
     var currentTab by rememberSaveable(role.name) { mutableStateOf("dashboard") }
+    var pendingFilter by rememberSaveable(role.name) { mutableStateOf<String?>(null) }
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+
+    val navigateTo: (String, String?) -> Unit = { tab, filter ->
+        pendingFilter = filter
+        currentTab = tab
+    }
 
     LaunchedEffect(state.snackbarMessage) {
         val msg = state.snackbarMessage
@@ -137,19 +149,19 @@ fun OctavePortalShell(
         }
     }
 
-    // Back navigation returns to Dashboard from secondary screens
     BackHandler(enabled = currentTab != "dashboard") {
+        pendingFilter = null
         currentTab = "dashboard"
     }
 
     val unreadNotifications = state.notifications.count { !it.read }
+    val openHelpCount = if (role == UserRole.ADMIN) state.helpRequests.count { it.status == "OPEN" } else 0
     val currentDest = destinations.firstOrNull { it.id == currentTab } ?: destinations.first()
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isWideScreen = maxWidth >= 840.dp
 
         if (isWideScreen) {
-            // Desktop / Tablet Canonical Sidebar Layout
             Row(modifier = Modifier.fillMaxSize()) {
                 Surface(
                     color = OctaveNavy800,
@@ -163,8 +175,9 @@ fun OctavePortalShell(
                         destinations = destinations,
                         currentTab = currentTab,
                         unreadNotifications = unreadNotifications,
+                        openHelpCount = openHelpCount,
                         darkSurface = true,
-                        onSelect = { currentTab = it },
+                        onSelect = { navigateTo(it, null) },
                         onSignOut = onSignOut
                     )
                 }
@@ -179,7 +192,7 @@ fun OctavePortalShell(
                                 containerColor = MaterialTheme.colorScheme.surface
                             ),
                             actions = {
-                                NotificationBellButton(unreadNotifications) { currentTab = "notifications" }
+                                NotificationBellButton(unreadNotifications) { navigateTo("notifications", null) }
                             }
                         )
                     }
@@ -189,14 +202,14 @@ fun OctavePortalShell(
                         state = state,
                         viewModel = viewModel,
                         currentTab = currentTab,
-                        onNavigate = { currentTab = it },
+                        pendingFilter = pendingFilter,
+                        onNavigate = navigateTo,
                         onSignOut = onSignOut,
                         modifier = Modifier.padding(padding)
                     )
                 }
             }
         } else {
-            // Mobile Adaptive Drawer + Compact Bottom NavigationBar Layout
             ModalNavigationDrawer(
                 drawerState = drawerState,
                 drawerContent = {
@@ -206,9 +219,10 @@ fun OctavePortalShell(
                             destinations = destinations,
                             currentTab = currentTab,
                             unreadNotifications = unreadNotifications,
+                            openHelpCount = openHelpCount,
                             darkSurface = false,
                             onSelect = { id ->
-                                currentTab = id
+                                navigateTo(id, null)
                                 scope.launch { drawerState.close() }
                             },
                             onSignOut = onSignOut
@@ -241,7 +255,7 @@ fun OctavePortalShell(
                                 }
                             },
                             actions = {
-                                NotificationBellButton(unreadNotifications) { currentTab = "notifications" }
+                                NotificationBellButton(unreadNotifications) { navigateTo("notifications", null) }
                             },
                             colors = TopAppBarDefaults.topAppBarColors(
                                 containerColor = MaterialTheme.colorScheme.surface
@@ -257,7 +271,7 @@ fun OctavePortalShell(
                                 val selected = currentTab == dest.id
                                 NavigationBarItem(
                                     selected = selected,
-                                    onClick = { currentTab = dest.id },
+                                    onClick = { navigateTo(dest.id, null) },
                                     icon = {
                                         Icon(
                                             imageVector = if (selected) dest.selectedIcon else dest.icon,
@@ -276,7 +290,8 @@ fun OctavePortalShell(
                         state = state,
                         viewModel = viewModel,
                         currentTab = currentTab,
-                        onNavigate = { currentTab = it },
+                        pendingFilter = pendingFilter,
+                        onNavigate = navigateTo,
                         onSignOut = onSignOut,
                         modifier = Modifier.padding(padding)
                     )
@@ -307,6 +322,7 @@ private fun SidebarContent(
     destinations: List<PortalDestination>,
     currentTab: String,
     unreadNotifications: Int,
+    openHelpCount: Int,
     darkSurface: Boolean,
     onSelect: (String) -> Unit,
     onSignOut: () -> Unit
@@ -335,7 +351,13 @@ private fun SidebarContent(
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     color = if (darkSurface) Color.White else MaterialTheme.colorScheme.primary
                 )
-                StatusPill(text = account.role)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    StatusPill(text = account.role)
+                    VerifiedRoleBadge(role = account.roleEnum, status = account.status)
+                }
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -357,6 +379,11 @@ private fun SidebarContent(
 
         destinations.forEach { dest ->
             val selected = dest.id == currentTab
+            val badgeCount = when (dest.id) {
+                "notifications" -> unreadNotifications
+                "help" -> openHelpCount
+                else -> 0
+            }
             if (darkSurface) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -381,8 +408,8 @@ private fun SidebarContent(
                         color = if (selected) Color.White else Color.White.copy(alpha = 0.78f),
                         modifier = Modifier.weight(1f)
                     )
-                    if (dest.id == "notifications" && unreadNotifications > 0) {
-                        Badge { Text(unreadNotifications.toString()) }
+                    if (badgeCount > 0) {
+                        Badge { Text(badgeCount.toString()) }
                     }
                 }
                 Spacer(Modifier.height(2.dp))
@@ -392,8 +419,8 @@ private fun SidebarContent(
                     selected = selected,
                     onClick = { onSelect(dest.id) },
                     icon = { Icon(if (selected) dest.selectedIcon else dest.icon, contentDescription = dest.label) },
-                    badge = if (dest.id == "notifications" && unreadNotifications > 0) {
-                        { Badge { Text(unreadNotifications.toString()) } }
+                    badge = if (badgeCount > 0) {
+                        { Badge { Text(badgeCount.toString()) } }
                     } else null,
                     modifier = Modifier.testTag("nav_${dest.id}")
                 )
@@ -426,6 +453,8 @@ private fun SidebarContent(
                 color = if (darkSurface) Color.White.copy(alpha = 0.85f) else MaterialTheme.colorScheme.error
             )
         }
+        Spacer(Modifier.height(8.dp))
+        OctaveLoveFooter(darkSurface = darkSurface)
     }
 }
 
@@ -435,7 +464,8 @@ private fun PortalBody(
     state: OctaveDashboardState,
     viewModel: OctaveViewModel,
     currentTab: String,
-    onNavigate: (String) -> Unit,
+    pendingFilter: String?,
+    onNavigate: (tab: String, filter: String?) -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -461,13 +491,37 @@ private fun PortalBody(
                 when (account.roleEnum) {
                     UserRole.ADMIN -> when (currentTab) {
                         "dashboard" -> AdminDashboardScreen(state, onQuickNavigate = onNavigate)
-                        "students" -> AdminUsersManagementScreen(UserRole.STUDENT, state, viewModel)
-                        "teachers" -> AdminUsersManagementScreen(UserRole.TEACHER, state, viewModel)
+                        "students" -> AdminUsersManagementScreen(
+                            roleFilter = UserRole.STUDENT,
+                            state = state,
+                            viewModel = viewModel,
+                            initialStatusFilter = pendingFilter ?: "ALL"
+                        )
+                        "teachers" -> AdminUsersManagementScreen(
+                            roleFilter = UserRole.TEACHER,
+                            state = state,
+                            viewModel = viewModel,
+                            initialStatusFilter = pendingFilter ?: "ALL"
+                        )
                         "courses" -> AdminCoursesScreen(state, viewModel)
                         "enrollments" -> AdminEnrollmentsAndAssignmentsScreen(state, viewModel)
-                        "sessions" -> SchedulingAndCalendarScreen(account, state, viewModel, initialCalendarMode = false)
-                        "calendar" -> SchedulingAndCalendarScreen(account, state, viewModel, initialCalendarMode = true)
-                        "homework" -> HomeworkManagementScreen(account, state, viewModel)
+                        "sessions" -> SchedulingAndCalendarScreen(
+                            account = account,
+                            state = state,
+                            viewModel = viewModel,
+                            initialCalendarMode = false,
+                            initialFilter = pendingFilter
+                        )
+                        "calendar" -> SchedulingAndCalendarScreen(
+                            account = account,
+                            state = state,
+                            viewModel = viewModel,
+                            initialCalendarMode = true,
+                            initialFilter = pendingFilter
+                        )
+                        "chat" -> PairedChatScreen(account, state, viewModel)
+                        "help" -> HelpDeskScreen(account, state, viewModel)
+                        "homework" -> HomeworkManagementScreen(account, state, viewModel, initialFilter = pendingFilter)
                         "attendance" -> AttendanceScreen(account, state, viewModel)
                         "notifications" -> NotificationsScreen(state, viewModel)
                         "announcements" -> AnnouncementsScreen(account, state, viewModel)
@@ -478,31 +532,71 @@ private fun PortalBody(
                     }
                     UserRole.TEACHER -> when (currentTab) {
                         "dashboard" -> TeacherDashboardScreen(account, state, onNavigate = onNavigate)
-                        "my_students" -> TeacherMyStudentsScreen(state)
-                        "schedule" -> SchedulingAndCalendarScreen(account, state, viewModel, initialCalendarMode = false)
-                        "calendar" -> SchedulingAndCalendarScreen(account, state, viewModel, initialCalendarMode = true)
-                        "homework" -> HomeworkManagementScreen(account, state, viewModel)
+                        "my_students" -> TeacherMyStudentsScreen(state, onOpenChat = { onNavigate("chat", null) })
+                        "schedule" -> SchedulingAndCalendarScreen(
+                            account = account,
+                            state = state,
+                            viewModel = viewModel,
+                            initialCalendarMode = false,
+                            initialFilter = pendingFilter
+                        )
+                        "calendar" -> SchedulingAndCalendarScreen(
+                            account = account,
+                            state = state,
+                            viewModel = viewModel,
+                            initialCalendarMode = true,
+                            initialFilter = pendingFilter
+                        )
+                        "chat" -> PairedChatScreen(account, state, viewModel)
+                        "homework" -> HomeworkManagementScreen(account, state, viewModel, initialFilter = pendingFilter)
                         "attendance" -> AttendanceScreen(account, state, viewModel)
-                        "history" -> SchedulingAndCalendarScreen(account, state, viewModel, historyOnly = true)
+                        "history" -> SchedulingAndCalendarScreen(
+                            account = account,
+                            state = state,
+                            viewModel = viewModel,
+                            historyOnly = true
+                        )
                         "announcements" -> AnnouncementsScreen(account, state, viewModel)
                         "notifications" -> NotificationsScreen(state, viewModel)
+                        "help" -> HelpDeskScreen(account, state, viewModel)
                         "profile" -> UserProfileScreen(account, state, viewModel, onSignOut)
                         else -> TeacherDashboardScreen(account, state, onNavigate = onNavigate)
                     }
                     UserRole.STUDENT -> when (currentTab) {
                         "dashboard" -> StudentDashboardScreen(account, state, onNavigate = onNavigate)
-                        "classes" -> SchedulingAndCalendarScreen(account, state, viewModel, initialCalendarMode = false)
-                        "calendar" -> SchedulingAndCalendarScreen(account, state, viewModel, initialCalendarMode = true)
-                        "homework" -> HomeworkManagementScreen(account, state, viewModel)
-                        "progress" -> StudentProgressScreen(state)
-                        "history" -> SchedulingAndCalendarScreen(account, state, viewModel, historyOnly = true)
+                        "classes" -> SchedulingAndCalendarScreen(
+                            account = account,
+                            state = state,
+                            viewModel = viewModel,
+                            initialCalendarMode = false,
+                            initialFilter = pendingFilter
+                        )
+                        "calendar" -> SchedulingAndCalendarScreen(
+                            account = account,
+                            state = state,
+                            viewModel = viewModel,
+                            initialCalendarMode = true,
+                            initialFilter = pendingFilter
+                        )
+                        "chat" -> PairedChatScreen(account, state, viewModel)
+                        "homework" -> HomeworkManagementScreen(account, state, viewModel, initialFilter = pendingFilter)
+                        "progress" -> StudentProgressScreen(account, state)
+                        "history" -> SchedulingAndCalendarScreen(
+                            account = account,
+                            state = state,
+                            viewModel = viewModel,
+                            historyOnly = true
+                        )
                         "announcements" -> AnnouncementsScreen(account, state, viewModel)
                         "notifications" -> NotificationsScreen(state, viewModel)
+                        "help" -> HelpDeskScreen(account, state, viewModel)
                         "profile" -> UserProfileScreen(account, state, viewModel, onSignOut)
                         else -> StudentDashboardScreen(account, state, onNavigate = onNavigate)
                     }
                 }
-                Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.height(20.dp))
+                OctaveLoveFooter()
+                Spacer(Modifier.height(8.dp))
             }
         }
     }
@@ -517,7 +611,9 @@ private fun destinationsForRole(role: UserRole): List<PortalDestination> = when 
         PortalDestination("enrollments", "Enrollments", Icons.Outlined.Group, Icons.Filled.Group),
         PortalDestination("sessions", "Sessions", Icons.Outlined.Schedule, Icons.Filled.Schedule, true),
         PortalDestination("calendar", "Calendar", Icons.Outlined.CalendarMonth, Icons.Filled.CalendarMonth),
-        PortalDestination("homework", "Homework", Icons.Outlined.Grading, Icons.Filled.Grading, true),
+        PortalDestination("chat", "Paired Chat", Icons.AutoMirrored.Outlined.Chat, Icons.AutoMirrored.Filled.Chat, true),
+        PortalDestination("help", "Help Desk", Icons.Outlined.SupportAgent, Icons.Filled.SupportAgent),
+        PortalDestination("homework", "Homework", Icons.Outlined.Grading, Icons.Filled.Grading),
         PortalDestination("attendance", "Attendance", Icons.Outlined.FactCheck, Icons.Filled.FactCheck),
         PortalDestination("notifications", "Notifications", Icons.Outlined.Notifications, Icons.Filled.Notifications),
         PortalDestination("announcements", "Announcements", Icons.Outlined.Campaign, Icons.Filled.Campaign),
@@ -527,25 +623,29 @@ private fun destinationsForRole(role: UserRole): List<PortalDestination> = when 
     )
     UserRole.TEACHER -> listOf(
         PortalDestination("dashboard", "Dashboard", Icons.Outlined.Dashboard, Icons.Filled.Dashboard, true),
-        PortalDestination("my_students", "My Students", Icons.Outlined.School, Icons.Filled.School, true),
-        PortalDestination("schedule", "My Schedule", Icons.Outlined.Schedule, Icons.Filled.Schedule, true),
+        PortalDestination("my_students", "Students", Icons.Outlined.School, Icons.Filled.School, true),
+        PortalDestination("schedule", "Schedule", Icons.Outlined.Schedule, Icons.Filled.Schedule, true),
+        PortalDestination("chat", "Chat", Icons.AutoMirrored.Outlined.Chat, Icons.AutoMirrored.Filled.Chat, true),
         PortalDestination("calendar", "Calendar", Icons.Outlined.CalendarMonth, Icons.Filled.CalendarMonth),
-        PortalDestination("homework", "Homework", Icons.Outlined.Grading, Icons.Filled.Grading, true),
+        PortalDestination("homework", "Homework", Icons.Outlined.Grading, Icons.Filled.Grading),
         PortalDestination("attendance", "Attendance", Icons.Outlined.FactCheck, Icons.Filled.FactCheck),
         PortalDestination("history", "Session History", Icons.Outlined.History, Icons.Filled.History),
         PortalDestination("announcements", "Announcements", Icons.Outlined.Campaign, Icons.Filled.Campaign),
         PortalDestination("notifications", "Notifications", Icons.Outlined.Notifications, Icons.Filled.Notifications),
-        PortalDestination("profile", "My Profile", Icons.Outlined.Person, Icons.Filled.Person, true)
+        PortalDestination("help", "Help Desk", Icons.Outlined.SupportAgent, Icons.Filled.SupportAgent),
+        PortalDestination("profile", "Profile", Icons.Outlined.Person, Icons.Filled.Person, true)
     )
     UserRole.STUDENT -> listOf(
         PortalDestination("dashboard", "Dashboard", Icons.Outlined.Dashboard, Icons.Filled.Dashboard, true),
-        PortalDestination("classes", "My Classes", Icons.Outlined.Schedule, Icons.Filled.Schedule, true),
+        PortalDestination("classes", "Classes", Icons.Outlined.Schedule, Icons.Filled.Schedule, true),
+        PortalDestination("chat", "Chat", Icons.AutoMirrored.Outlined.Chat, Icons.AutoMirrored.Filled.Chat, true),
+        PortalDestination("homework", "Homework", Icons.Outlined.Grading, Icons.Filled.Grading, true),
         PortalDestination("calendar", "My Calendar", Icons.Outlined.CalendarMonth, Icons.Filled.CalendarMonth),
-        PortalDestination("homework", "My Homework", Icons.Outlined.Grading, Icons.Filled.Grading, true),
-        PortalDestination("progress", "My Progress", Icons.Outlined.BarChart, Icons.Filled.BarChart, true),
+        PortalDestination("progress", "My Progress", Icons.Outlined.BarChart, Icons.Filled.BarChart),
         PortalDestination("history", "Session History", Icons.Outlined.History, Icons.Filled.History),
         PortalDestination("announcements", "Announcements", Icons.Outlined.Campaign, Icons.Filled.Campaign),
         PortalDestination("notifications", "Notifications", Icons.Outlined.Notifications, Icons.Filled.Notifications),
-        PortalDestination("profile", "My Profile", Icons.Outlined.Person, Icons.Filled.Person, true)
+        PortalDestination("help", "Help Desk", Icons.Outlined.SupportAgent, Icons.Filled.SupportAgent),
+        PortalDestination("profile", "Profile", Icons.Outlined.Person, Icons.Filled.Person, true)
     )
 }

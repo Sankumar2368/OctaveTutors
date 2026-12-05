@@ -451,3 +451,253 @@ test("Announcements isolate teacher-only posts from students", async () => {
   );
   await assertFails(studentADb().collection("announcements").doc("ann_teachers").get());
 });
+
+test("Email registry prevents duplicate registration and enforces self-uid for non-admins", async () => {
+  const now = pastDate();
+  await assertSucceeds(
+    studentADb().collection("email_registry").doc("hash_student_a").set({
+      uid: STUDENT_A_UID,
+      role: "STUDENT",
+      createdAt: now,
+    })
+  );
+  // Duplicate email hash cannot be overwritten by another user
+  await assertFails(
+    studentBDb().collection("email_registry").doc("hash_student_a").set({
+      uid: STUDENT_B_UID,
+      role: "STUDENT",
+      createdAt: now,
+    })
+  );
+  // Student cannot register as ADMIN in email_registry
+  await assertFails(
+    studentBDb().collection("email_registry").doc("hash_spoof_admin").set({
+      uid: STUDENT_B_UID,
+      role: "ADMIN",
+      createdAt: now,
+    })
+  );
+});
+
+test("Student hour balances restrict credits to Admin and isolate unrelated students", async () => {
+  await seedTeacherAndStudents(true);
+  const now = pastDate();
+
+  // Only Admin can create student hour balance
+  await assertFails(
+    teacherDb().collection("student_hour_balances").doc(STUDENT_A_UID).set({
+      studentId: STUDENT_A_UID,
+      studentName: "Aarav Sharma",
+      creditedMinutes: 600,
+      scheduledMinutes: 0,
+      pairedTeacherIds: [TEACHER_UID],
+      updatedByUid: TEACHER_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    adminDb().collection("student_hour_balances").doc(STUDENT_A_UID).set({
+      studentId: STUDENT_A_UID,
+      studentName: "Aarav Sharma",
+      creditedMinutes: 600,
+      scheduledMinutes: 0,
+      pairedTeacherIds: [TEACHER_UID],
+      updatedByUid: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Student A and paired Teacher can read; Student B is denied
+  await assertSucceeds(studentADb().collection("student_hour_balances").doc(STUDENT_A_UID).get());
+  await assertSucceeds(
+    teacherDb().collection("student_hour_balances").where("pairedTeacherIds", "array-contains", TEACHER_UID).get()
+  );
+  await assertFails(studentBDb().collection("student_hour_balances").doc(STUDENT_A_UID).get());
+
+  // Paired teacher can update scheduledMinutes within creditedMinutes, but cannot increase creditedMinutes
+  await assertSucceeds(
+    teacherDb().collection("student_hour_balances").doc(STUDENT_A_UID).update({
+      scheduledMinutes: 60,
+      updatedByUid: TEACHER_UID,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    teacherDb().collection("student_hour_balances").doc(STUDENT_A_UID).update({
+      creditedMinutes: 9999,
+      updatedByUid: TEACHER_UID,
+      updatedAt: pastDate(500),
+    })
+  );
+});
+
+test("User availability supports teachers and students and isolates unpaired users", async () => {
+  await seedTeacherAndStudents(true);
+  const now = pastDate();
+
+  await assertSucceeds(
+    adminDb().collection("user_availability").doc(STUDENT_A_UID).set({
+      userId: STUDENT_A_UID,
+      userName: "Aarav Sharma",
+      userRole: "STUDENT",
+      pairedUids: [TEACHER_UID],
+      timeZone: "Asia/Kolkata",
+      monday: "16:00-20:00",
+      tuesday: "16:00-20:00",
+      wednesday: "16:00-20:00",
+      thursday: "16:00-20:00",
+      friday: "16:00-20:00",
+      saturday: "10:00-14:00",
+      sunday: "Unavailable",
+      requestStatus: "APPROVED",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Paired teacher can view student's availability; unrelated student B cannot
+  await assertSucceeds(
+    teacherDb().collection("user_availability").where("pairedUids", "array-contains", TEACHER_UID).get()
+  );
+  await assertFails(studentBDb().collection("user_availability").doc(STUDENT_A_UID).get());
+
+  // Student A can request a change (PENDING_REVIEW) but cannot directly approve or rewrite schedule
+  await assertSucceeds(
+    studentADb().collection("user_availability").doc(STUDENT_A_UID).update({
+      pendingChangeNote: "Available 18:00-21:00 on weekdays",
+      requestStatus: "PENDING_REVIEW",
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    studentADb().collection("user_availability").doc(STUDENT_A_UID).update({
+      monday: "00:00-23:59",
+      requestStatus: "APPROVED",
+      updatedAt: pastDate(500),
+    })
+  );
+});
+
+test("Student session request requires dual Teacher and Admin approval", async () => {
+  await seedTeacherAndStudents(true);
+  const now = pastDate();
+  const startMs = Date.now() + 7200000;
+  const endMs = startMs + 3600000;
+
+  await assertSucceeds(
+    studentADb().collection("sessions").doc("ses_req_1").set({
+      title: "Calculus Review",
+      studentId: STUDENT_A_UID,
+      studentName: "Aarav Sharma",
+      teacherId: TEACHER_UID,
+      teacherName: "Prof. Meera Nair",
+      courseId: "crs_math_101",
+      courseName: "Calculus",
+      sessionDate: "2026-12-08",
+      startTime: "17:00",
+      endTime: "18:00",
+      startEpochMillis: startMs,
+      endEpochMillis: endMs,
+      timeZone: "Asia/Kolkata",
+      topic: "Integration by parts",
+      meetStatus: "NOT_CONFIGURED",
+      status: "PENDING_CONFIRMATION",
+      teacherApproved: false,
+      adminApproved: false,
+      createdByUid: STUDENT_A_UID,
+      createdByRole: "STUDENT",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Teacher cannot forge adminApproved or jump straight to SCHEDULED before Admin approves
+  await assertFails(
+    teacherDb().collection("sessions").doc("ses_req_1").update({
+      teacherApproved: true,
+      adminApproved: true,
+      status: "SCHEDULED",
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    teacherDb().collection("sessions").doc("ses_req_1").update({
+      teacherApproved: true,
+      status: "SCHEDULED",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Teacher approves while keeping PENDING_CONFIRMATION
+  await assertSucceeds(
+    teacherDb().collection("sessions").doc("ses_req_1").update({
+      teacherApproved: true,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Admin completes dual approval and transitions to SCHEDULED
+  await assertSucceeds(
+    adminDb().collection("sessions").doc("ses_req_1").update({
+      adminApproved: true,
+      status: "SCHEDULED",
+      updatedAt: pastDate(500),
+    })
+  );
+});
+
+test("Paired chat and private help desk enforce participant isolation", async () => {
+  await seedTeacherAndStudents(true);
+  const now = pastDate();
+
+  // Teacher and paired student can exchange chat messages; Student B is denied
+  await assertSucceeds(
+    studentADb().collection("chat_messages").doc("msg_1").set({
+      assignmentId: "asg_1",
+      teacherId: TEACHER_UID,
+      teacherName: "Prof. Meera Nair",
+      studentId: STUDENT_A_UID,
+      studentName: "Aarav Sharma",
+      courseName: "Linear Algebra",
+      senderUid: STUDENT_A_UID,
+      senderName: "Aarav Sharma",
+      senderRole: "STUDENT",
+      body: "Hello Professor, can we review eigenvalues today?",
+      createdAt: now,
+    })
+  );
+  await assertSucceeds(
+    teacherDb().collection("chat_messages").where("teacherId", "==", TEACHER_UID).get()
+  );
+  await assertFails(studentBDb().collection("chat_messages").doc("msg_1").get());
+  await assertFails(
+    studentADb().collection("chat_messages").doc("msg_1").update({ body: "Edited" })
+  );
+
+  // Student A submits private help ticket; Admin can reply; Student B cannot read
+  await assertSucceeds(
+    studentADb().collection("help_requests").doc("help_1").set({
+      senderUid: STUDENT_A_UID,
+      senderName: "Aarav Sharma",
+      senderRole: "STUDENT",
+      subject: "Need extra hours",
+      message: "Could you please credit 5 more hours to my account?",
+      status: "OPEN",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(studentBDb().collection("help_requests").doc("help_1").get());
+  await assertFails(teacherDb().collection("help_requests").doc("help_1").get());
+  await assertSucceeds(
+    adminDb().collection("help_requests").doc("help_1").update({
+      adminReply: "Added 5 hours to your balance!",
+      status: "RESOLVED",
+      updatedAt: pastDate(500),
+    })
+  );
+});
+

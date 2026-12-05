@@ -5,14 +5,32 @@ import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
+import java.security.MessageDigest
+import java.util.Locale
 
 const val AUTHORIZED_ADMIN_EMAIL = "octave.tutors@gmail.com"
 const val RUNTIME_ADMIN_EMAIL = "sandeepk.desk@gmail.com"
 const val DEFAULT_TIMEZONE = "Asia/Kolkata"
 
 fun isAuthorizedAdminEmail(email: String?): Boolean {
-    val normalized = email?.trim()?.lowercase() ?: return false
+    val normalized = email?.trim()?.lowercase(Locale.US) ?: return false
     return normalized == AUTHORIZED_ADMIN_EMAIL || normalized == RUNTIME_ADMIN_EMAIL
+}
+
+fun emailHashKey(email: String): String {
+    val normalized = email.trim().lowercase(Locale.US)
+    val bytes = MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray(Charsets.UTF_8))
+    return bytes.joinToString("") { "%02x".format(it) }.take(32)
+}
+
+fun formatMinutesAsHours(minutes: Long): String {
+    val safe = minutes.coerceAtLeast(0L)
+    val hrs = safe / 60.0
+    return if (safe % 60L == 0L) {
+        "${safe / 60L}h"
+    } else {
+        String.format(Locale.US, "%.1fh", hrs)
+    }
 }
 
 sealed interface UiState<out T> {
@@ -44,7 +62,7 @@ enum class SessionStatus(val label: String) {
     RESCHEDULED("Rescheduled"),
     STUDENT_ABSENT("Student Absent"),
     TEACHER_ABSENT("Teacher Absent"),
-    PENDING_CONFIRMATION("Pending Confirmation");
+    PENDING_CONFIRMATION("Pending Approval");
 
     companion object {
         fun fromRaw(raw: String?): SessionStatus =
@@ -103,17 +121,6 @@ enum class UnderstandingLevel(val label: String) {
     }
 }
 
-enum class IntegrationStatus(val label: String) {
-    NOT_CONFIGURED("Not Configured"),
-    CONNECTED("Connected"),
-    ERROR("Connection Error");
-
-    companion object {
-        fun fromRaw(raw: String?): IntegrationStatus =
-            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: NOT_CONFIGURED
-    }
-}
-
 @Keep
 @IgnoreExtraProperties
 data class UserAccount(
@@ -135,6 +142,22 @@ data class UserAccount(
 ) {
     val roleEnum: UserRole get() = UserRole.fromRaw(role)
     val statusEnum: AccountStatus get() = AccountStatus.fromRaw(status)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class StudentHourBalance(
+    @DocumentId val id: String = "",
+    val studentId: String = "",
+    val studentName: String = "",
+    val creditedMinutes: Long = 0L,
+    val scheduledMinutes: Long = 0L,
+    val pairedTeacherIds: List<String> = emptyList(),
+    val updatedByUid: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val remainingMinutes: Long get() = (creditedMinutes - scheduledMinutes).coerceAtLeast(0L)
 }
 
 @Keep
@@ -183,10 +206,12 @@ data class TeacherStudentAssignment(
 
 @Keep
 @IgnoreExtraProperties
-data class TeacherAvailability(
+data class UserAvailability(
     @DocumentId val id: String = "",
-    val teacherId: String = "",
-    val teacherName: String = "",
+    val userId: String = "",
+    val userName: String = "",
+    val userRole: String = "TEACHER",
+    val pairedUids: List<String> = emptyList(),
     val timeZone: String = DEFAULT_TIMEZONE,
     val monday: String = "15:00-21:00",
     val tuesday: String = "15:00-21:00",
@@ -224,6 +249,8 @@ data class ClassSession(
     val meetStatus: String = "NOT_CONFIGURED",
     val meetError: String? = null,
     val status: String = "SCHEDULED",
+    val teacherApproved: Boolean = true,
+    val adminApproved: Boolean = true,
     val createdByUid: String = "",
     val createdByRole: String = "ADMIN",
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -231,6 +258,7 @@ data class ClassSession(
 ) {
     val statusEnum: SessionStatus get() = SessionStatus.fromRaw(status)
     val meetStatusEnum: MeetStatus get() = MeetStatus.fromRaw(meetStatus)
+    val durationMinutes: Long get() = ((endEpochMillis - startEpochMillis) / 60000L).coerceAtLeast(0L)
     val hasValidMeetUrl: Boolean
         get() = !meetUrl.isNullOrBlank() &&
                 (meetUrl.startsWith("https://meet.google.com/") || meetUrl.startsWith("https://"))
@@ -315,6 +343,38 @@ data class SessionNote(
 ) {
     val understandingEnum: UnderstandingLevel get() = UnderstandingLevel.fromRaw(studentUnderstanding)
 }
+
+@Keep
+@IgnoreExtraProperties
+data class ChatMessage(
+    @DocumentId val id: String = "",
+    val assignmentId: String = "",
+    val teacherId: String = "",
+    val teacherName: String = "",
+    val studentId: String = "",
+    val studentName: String = "",
+    val courseName: String = "",
+    val senderUid: String = "",
+    val senderName: String = "",
+    val senderRole: String = "STUDENT",
+    val body: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class HelpRequest(
+    @DocumentId val id: String = "",
+    val senderUid: String = "",
+    val senderName: String = "",
+    val senderRole: String = "STUDENT",
+    val subject: String = "",
+    val message: String = "",
+    val status: String = "OPEN",
+    val adminReply: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
 
 @Keep
 @IgnoreExtraProperties

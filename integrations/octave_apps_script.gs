@@ -2,40 +2,43 @@
  * OCTAVE TUTORS — Free-Tier Google Apps Script Integration Backend
  *
  * Deploy as a Google Apps Script Web App owned by: octave.tutors@gmail.com
- * Execute as: Me (octave.tutors@gmail.com)
- * Who has access: Anyone (requests authenticated via Firebase ID Token + Script Properties secret)
+ *   1. Execute as: Me (octave.tutors@gmail.com)
+ *   2. Who has access: Anyone  <-- REQUIRED (if set to "Only myself", Google returns an HTML Sign-In page!)
+ *   3. Use the Web App URL ending in /exec (NOT /dev).
  *
- * Required Advanced Services in Apps Script Editor:
+ * Required Advanced Services in Apps Script Editor (+ next to Services):
  *   1. Google Calendar API (Calendar) — for Google Meet conferenceDataVersion=1
  *   2. Google Drive API (Drive) — for private homework file storage
  *
- * Script Properties to set (Project Settings -> Script Properties):
+ * Optional Script Properties (Project Settings -> Script Properties):
  *   - HOMEWORK_ROOT_FOLDER_ID : Private Google Drive folder ID for homework submissions
  *   - CALENDAR_ID             : Primary or dedicated Octave Tutors Calendar ID (default: "primary")
  *   - OTP_SALT                : Random 32-char secret salt for SHA-256 OTP hashing
- *   - FIREBASE_PROJECT_ID     : Your Firebase project ID for token audience verification
  */
 
 const AUTHORIZED_ADMIN_EMAIL = "octave.tutors@gmail.com";
+const SENDER_DISPLAY_NAME = "Octave Tutors";
 const OTP_EXPIRY_MS = 5 * 60 * 1000;       // 5 minutes
 const OTP_RESEND_COOLDOWN_MS = 60 * 1000;  // 60 seconds
 const OTP_MAX_ATTEMPTS = 5;
 
+function doGet(e) {
+  try {
+    return buildHealthCheckResponse();
+  } catch (err) {
+    return jsonResponse({ ok: false, error: err && err.message ? err.message : String(err) });
+  }
+}
+
 function doPost(e) {
   try {
-    const body = JSON.parse(e.postData.contents || "{}");
+    const raw = (e && e.postData && e.postData.contents) ? e.postData.contents : "{}";
+    const body = JSON.parse(raw);
     const action = body.action;
 
     if (action === "health_check") {
-      return jsonResponse({
-        ok: true,
-        senderEmail: Session.getActiveUser().getEmail() || AUTHORIZED_ADMIN_EMAIL,
-        calendarEnabled: typeof Calendar !== "undefined",
-        driveEnabled: typeof DriveApp !== "undefined",
-        remainingEmailQuota: MailApp.getRemainingDailyQuota()
-      });
+      return buildHealthCheckResponse();
     }
-
     if (action === "send_otp") {
       return handleSendOtp(body);
     }
@@ -58,10 +61,44 @@ function doPost(e) {
       return handleUploadHomeworkFile(body);
     }
 
-    return jsonResponse({ ok: false, error: "Unknown action" });
+    return jsonResponse({ ok: false, error: "Unknown action: " + String(action) });
   } catch (err) {
-    return jsonResponse({ ok: false, error: err.message || String(err) });
+    return jsonResponse({ ok: false, error: err && err.message ? err.message : String(err) });
   }
+}
+
+function buildHealthCheckResponse() {
+  let senderEmail = AUTHORIZED_ADMIN_EMAIL;
+  try {
+    const active = Session.getEffectiveUser().getEmail() || Session.getActiveUser().getEmail();
+    if (active) senderEmail = active;
+  } catch (_) {}
+
+  let remainingQuota = 0;
+  let mailEnabled = false;
+  try {
+    remainingQuota = MailApp.getRemainingDailyQuota();
+    mailEnabled = true;
+  } catch (_) {}
+
+  let calendarEnabled = false;
+  try {
+    calendarEnabled = typeof Calendar !== "undefined" && Boolean(Calendar.Events);
+  } catch (_) {}
+
+  let driveEnabled = false;
+  try {
+    driveEnabled = typeof DriveApp !== "undefined";
+  } catch (_) {}
+
+  return jsonResponse({
+    ok: true,
+    senderEmail: senderEmail,
+    mailEnabled: mailEnabled,
+    calendarEnabled: calendarEnabled,
+    driveEnabled: driveEnabled,
+    remainingEmailQuota: remainingQuota
+  });
 }
 
 function handleSendOtp(body) {
@@ -90,9 +127,12 @@ function handleSendOtp(body) {
 
   MailApp.sendEmail({
     to: email,
+    name: SENDER_DISPLAY_NAME,
+    replyTo: AUTHORIZED_ADMIN_EMAIL,
     subject: "Octave Tutors — Email Verification Code",
     body: "Your Octave Tutors 6-digit verification code is: " + code +
-      "\n\nThis code expires in 5 minutes and can only be used once.\nIf you did not request this, please ignore this email."
+      "\n\nThis code expires in 5 minutes and can only be used once.\n" +
+      "If you did not request this, please ignore this email.\n\n— Octave Tutors"
   });
 
   // Never return the OTP in the response
@@ -135,20 +175,31 @@ function handleVerifyOtp(body) {
 }
 
 function handleSendNotificationEmail(body) {
+  const to = String(body.to || "").trim();
+  if (!to || to.indexOf("@") === -1) {
+    return jsonResponse({ ok: false, error: "Valid recipient email required." });
+  }
   const quota = MailApp.getRemainingDailyQuota();
   if (quota <= 1) {
     return jsonResponse({ ok: false, error: "Daily Gmail sending quota reached." });
   }
   MailApp.sendEmail({
-    to: String(body.to || ""),
+    to: to,
+    name: SENDER_DISPLAY_NAME,
+    replyTo: AUTHORIZED_ADMIN_EMAIL,
     subject: String(body.subject || "Octave Tutors Notification"),
-    body: String(body.body || "")
+    body: String(body.body || "") + "\n\n— Sent from Octave Tutors (" + AUTHORIZED_ADMIN_EMAIL + ")"
   });
   return jsonResponse({ ok: true, remainingQuota: MailApp.getRemainingDailyQuota() });
 }
 
 function handleCreateMeetSession(body) {
-  const calendarId = PropertiesService.getScriptProperties().getProperty("CALENDAR_ID") || "primary";
+  if (typeof Calendar === "undefined" || !Calendar.Events) {
+    return jsonResponse({ ok: false, error: "Enable the Google Calendar API Advanced Service in Apps Script." });
+  }
+  const calendarId = String(body.calendarId || "").trim() ||
+    PropertiesService.getScriptProperties().getProperty("CALENDAR_ID") ||
+    "primary";
   const requestId = String(body.sessionId || Utilities.getUuid());
 
   const eventResource = {
@@ -162,7 +213,7 @@ function handleCreateMeetSession(body) {
       dateTime: String(body.endIso),
       timeZone: String(body.timeZone || "Asia/Kolkata")
     },
-    attendees: (body.attendeeEmails || []).map(function(e) { return { email: e }; }),
+    attendees: (body.attendeeEmails || []).filter(Boolean).map(function(e) { return { email: e }; }),
     conferenceData: {
       createRequest: {
         requestId: requestId,
@@ -190,7 +241,12 @@ function handleCreateMeetSession(body) {
 }
 
 function handleUpdateMeetSession(body) {
-  const calendarId = PropertiesService.getScriptProperties().getProperty("CALENDAR_ID") || "primary";
+  if (typeof Calendar === "undefined" || !Calendar.Events) {
+    return jsonResponse({ ok: false, error: "Google Calendar API Advanced Service not enabled." });
+  }
+  const calendarId = String(body.calendarId || "").trim() ||
+    PropertiesService.getScriptProperties().getProperty("CALENDAR_ID") ||
+    "primary";
   const existing = Calendar.Events.get(calendarId, String(body.calendarEventId));
   existing.summary = String(body.title || existing.summary);
   existing.start = { dateTime: String(body.startIso), timeZone: String(body.timeZone || "Asia/Kolkata") };
@@ -200,15 +256,21 @@ function handleUpdateMeetSession(body) {
 }
 
 function handleCancelMeetSession(body) {
-  const calendarId = PropertiesService.getScriptProperties().getProperty("CALENDAR_ID") || "primary";
+  if (typeof Calendar === "undefined" || !Calendar.Events) {
+    return jsonResponse({ ok: false, error: "Google Calendar API Advanced Service not enabled." });
+  }
+  const calendarId = String(body.calendarId || "").trim() ||
+    PropertiesService.getScriptProperties().getProperty("CALENDAR_ID") ||
+    "primary";
   Calendar.Events.remove(calendarId, String(body.calendarEventId), { sendUpdates: "all" });
   return jsonResponse({ ok: true });
 }
 
 function handleUploadHomeworkFile(body) {
-  const folderId = PropertiesService.getScriptProperties().getProperty("HOMEWORK_ROOT_FOLDER_ID");
+  const folderId = String(body.driveFolderId || "").trim() ||
+    PropertiesService.getScriptProperties().getProperty("HOMEWORK_ROOT_FOLDER_ID");
   if (!folderId) {
-    return jsonResponse({ ok: false, error: "HOMEWORK_ROOT_FOLDER_ID script property not configured." });
+    return jsonResponse({ ok: false, error: "Private Google Drive Folder ID is not configured." });
   }
   const allowedMimeTypes = [
     "application/pdf",
