@@ -1,0 +1,358 @@
+{
+  "entities": {
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Authorized administrator registry entry.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string", "format": "email" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Clients write FieldValue.serverTimestamp()" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Application user profile for Admin, Teacher, or Student with role and approval status.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string", "format": "email" },
+        "fullName": { "type": "string" },
+        "role": { "type": "string", "enum": ["ADMIN", "TEACHER", "STUDENT"] },
+        "status": { "type": "string", "enum": ["ACTIVE", "PENDING_APPROVAL", "REJECTED", "SUSPENDED"] },
+        "emailOtpVerified": { "type": "boolean" },
+        "parentEmail": { "type": "string" },
+        "courseInterest": { "type": "string" },
+        "subjectExpertise": { "type": "string" },
+        "bio": { "type": "string" },
+        "canScheduleSessions": { "type": "boolean" },
+        "preferredTimeZone": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Clients write FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Clients write FieldValue.serverTimestamp()" }
+      },
+      "required": ["uid", "email", "fullName", "role", "status", "emailOtpVerified", "canScheduleSessions", "preferredTimeZone", "createdAt", "updatedAt"]
+    },
+    "Course": {
+      "title": "Course",
+      "description": "Academic course offered by Octave Tutors.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "subject": { "type": "string" },
+        "durationWeeks": { "type": "integer" },
+        "status": { "type": "string", "enum": ["ACTIVE", "ARCHIVED"] },
+        "assignedTeacherIds": { "type": "array" },
+        "enrolledStudentIds": { "type": "array" },
+        "createdByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Clients write FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Clients write FieldValue.serverTimestamp()" }
+      },
+      "required": ["name", "description", "subject", "durationWeeks", "status", "assignedTeacherIds", "enrolledStudentIds", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "Enrollment": {
+      "title": "Enrollment",
+      "description": "Student enrollment record linking a student to a course.",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string" },
+        "studentName": { "type": "string" },
+        "courseId": { "type": "string" },
+        "courseName": { "type": "string" },
+        "status": { "type": "string", "enum": ["ACTIVE", "COMPLETED", "DROPPED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["studentId", "studentName", "courseId", "courseName", "status", "createdAt", "updatedAt"]
+    },
+    "TeacherStudentAssignment": {
+      "title": "TeacherStudentAssignment",
+      "description": "Relational assignment linking a teacher, a student, and a course.",
+      "type": "object",
+      "properties": {
+        "teacherId": { "type": "string" },
+        "teacherName": { "type": "string" },
+        "studentId": { "type": "string" },
+        "studentName": { "type": "string" },
+        "courseId": { "type": "string" },
+        "courseName": { "type": "string" },
+        "status": { "type": "string", "enum": ["ACTIVE", "PAUSED", "ENDED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teacherId", "teacherName", "studentId", "studentName", "courseId", "courseName", "status", "createdAt", "updatedAt"]
+    },
+    "TeacherAvailability": {
+      "title": "TeacherAvailability",
+      "description": "Weekly availability schedule for a teacher.",
+      "type": "object",
+      "properties": {
+        "teacherId": { "type": "string" },
+        "teacherName": { "type": "string" },
+        "timeZone": { "type": "string" },
+        "monday": { "type": "string" },
+        "tuesday": { "type": "string" },
+        "wednesday": { "type": "string" },
+        "thursday": { "type": "string" },
+        "friday": { "type": "string" },
+        "saturday": { "type": "string" },
+        "sunday": { "type": "string" },
+        "pendingChangeNote": { "type": "string" },
+        "requestStatus": { "type": "string", "enum": ["APPROVED", "PENDING_REVIEW"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teacherId", "teacherName", "timeZone", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "requestStatus", "createdAt", "updatedAt"]
+    },
+    "ClassSession": {
+      "title": "ClassSession",
+      "description": "Scheduled online class session with Google Calendar and Google Meet metadata.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "studentId": { "type": "string" },
+        "studentName": { "type": "string" },
+        "teacherId": { "type": "string" },
+        "teacherName": { "type": "string" },
+        "courseId": { "type": "string" },
+        "courseName": { "type": "string" },
+        "sessionDate": { "type": "string" },
+        "startTime": { "type": "string" },
+        "endTime": { "type": "string" },
+        "startEpochMillis": { "type": "integer" },
+        "endEpochMillis": { "type": "integer" },
+        "timeZone": { "type": "string" },
+        "topic": { "type": "string" },
+        "meetUrl": { "type": "string" },
+        "calendarEventId": { "type": "string" },
+        "meetStatus": { "type": "string", "enum": ["NOT_CONFIGURED", "PENDING", "READY", "FAILED"] },
+        "meetError": { "type": "string" },
+        "status": { "type": "string", "enum": ["SCHEDULED", "COMPLETED", "CANCELLED", "RESCHEDULED", "STUDENT_ABSENT", "TEACHER_ABSENT", "PENDING_CONFIRMATION"] },
+        "createdByUid": { "type": "string" },
+        "createdByRole": { "type": "string", "enum": ["ADMIN", "TEACHER"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "studentId", "studentName", "teacherId", "teacherName", "courseId", "courseName", "sessionDate", "startTime", "endTime", "startEpochMillis", "endEpochMillis", "timeZone", "topic", "meetStatus", "status", "createdByUid", "createdByRole", "createdAt", "updatedAt"]
+    },
+    "Homework": {
+      "title": "Homework",
+      "description": "Homework assignment, student submission metadata, and teacher review feedback.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "instructions": { "type": "string" },
+        "courseId": { "type": "string" },
+        "courseName": { "type": "string" },
+        "teacherId": { "type": "string" },
+        "teacherName": { "type": "string" },
+        "studentId": { "type": "string" },
+        "studentName": { "type": "string" },
+        "dueDate": { "type": "string" },
+        "dueEpochMillis": { "type": "integer" },
+        "attachmentName": { "type": "string" },
+        "attachmentDriveId": { "type": "string" },
+        "status": { "type": "string", "enum": ["ASSIGNED", "PENDING", "SUBMITTED", "UNDER_REVIEW", "REVISION_REQUIRED", "COMPLETED", "OVERDUE"] },
+        "submissionFileName": { "type": "string" },
+        "submissionFileType": { "type": "string" },
+        "submissionFileSizeBytes": { "type": "integer" },
+        "submissionDriveFileId": { "type": "string" },
+        "submissionNotes": { "type": "string" },
+        "submittedAt": { "type": "string", "format": "date-time" },
+        "marks": { "type": "integer" },
+        "maxMarks": { "type": "integer" },
+        "teacherFeedback": { "type": "string" },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "instructions", "courseId", "courseName", "teacherId", "teacherName", "studentId", "studentName", "dueDate", "dueEpochMillis", "status", "maxMarks", "createdAt", "updatedAt"]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Attendance entry for a class session.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string" },
+        "sessionTitle": { "type": "string" },
+        "sessionDate": { "type": "string" },
+        "courseId": { "type": "string" },
+        "courseName": { "type": "string" },
+        "teacherId": { "type": "string" },
+        "teacherName": { "type": "string" },
+        "studentId": { "type": "string" },
+        "studentName": { "type": "string" },
+        "status": { "type": "string", "enum": ["PRESENT", "ABSENT", "LATE", "EXCUSED"] },
+        "remarks": { "type": "string" },
+        "recordedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sessionId", "sessionTitle", "sessionDate", "courseId", "courseName", "teacherId", "teacherName", "studentId", "studentName", "status", "recordedByUid", "createdAt", "updatedAt"]
+    },
+    "SessionNote": {
+      "title": "SessionNote",
+      "description": "Post-session academic summary and teacher notes.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string" },
+        "sessionTitle": { "type": "string" },
+        "sessionDate": { "type": "string" },
+        "courseId": { "type": "string" },
+        "courseName": { "type": "string" },
+        "teacherId": { "type": "string" },
+        "teacherName": { "type": "string" },
+        "studentId": { "type": "string" },
+        "studentName": { "type": "string" },
+        "topicCovered": { "type": "string" },
+        "conceptsExplained": { "type": "string" },
+        "studentUnderstanding": { "type": "string", "enum": ["EXCELLENT", "GOOD", "NEEDS_PRACTICE", "REQUIRES_REVIEW"] },
+        "areasForImprovement": { "type": "string" },
+        "nextSessionObjectives": { "type": "string" },
+        "homeworkRecommendations": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sessionId", "sessionTitle", "sessionDate", "courseId", "courseName", "teacherId", "teacherName", "studentId", "studentName", "topicCovered", "conceptsExplained", "studentUnderstanding", "areasForImprovement", "nextSessionObjectives", "homeworkRecommendations", "createdAt", "updatedAt"]
+    },
+    "NotificationItem": {
+      "title": "NotificationItem",
+      "description": "In-app and email notification event record.",
+      "type": "object",
+      "properties": {
+        "recipientUid": { "type": "string" },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "eventType": { "type": "string" },
+        "read": { "type": "boolean" },
+        "emailStatus": { "type": "string", "enum": ["NOT_CONFIGURED", "PENDING", "SENT", "FAILED"] },
+        "emailError": { "type": "string" },
+        "relatedEntityId": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recipientUid", "title", "message", "eventType", "read", "emailStatus", "senderUid", "createdAt", "updatedAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Platform announcement scoped by audience.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "audience": { "type": "string", "enum": ["ALL", "TEACHERS", "STUDENTS", "COURSE"] },
+        "courseId": { "type": "string" },
+        "courseName": { "type": "string" },
+        "authorUid": { "type": "string" },
+        "authorName": { "type": "string" },
+        "targetUids": { "type": "array" },
+        "readByUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "body", "audience", "authorUid", "authorName", "targetUids", "readByUids", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable audit trail record for critical operations.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string" },
+        "actorEmail": { "type": "string" },
+        "actorRole": { "type": "string", "enum": ["ADMIN", "TEACHER", "STUDENT"] },
+        "action": { "type": "string" },
+        "affectedRecord": { "type": "string" },
+        "details": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorEmail", "actorRole", "action", "affectedRecord", "details", "createdAt"]
+    },
+    "ApplicationSettings": {
+      "title": "ApplicationSettings",
+      "description": "Global application configuration and integration status.",
+      "type": "object",
+      "properties": {
+        "teacherSchedulingEnabled": { "type": "boolean" },
+        "defaultSessionDurationMinutes": { "type": "integer" },
+        "defaultTimeZone": { "type": "string" },
+        "reminder24hEnabled": { "type": "boolean" },
+        "reminder30mEnabled": { "type": "boolean" },
+        "homeworkMaxFileSizeMb": { "type": "integer" },
+        "registrationOpen": { "type": "boolean" },
+        "teacherAvailabilityRequestsEnabled": { "type": "boolean" },
+        "appsScriptWebhookUrl": { "type": "string" },
+        "googleCalendarId": { "type": "string" },
+        "googleDriveFolderId": { "type": "string" },
+        "calendarIntegrationStatus": { "type": "string", "enum": ["NOT_CONFIGURED", "CONNECTED", "ERROR"] },
+        "driveIntegrationStatus": { "type": "string", "enum": ["NOT_CONFIGURED", "CONNECTED", "ERROR"] },
+        "emailIntegrationStatus": { "type": "string", "enum": ["NOT_CONFIGURED", "CONNECTED", "ERROR"] },
+        "lastNotificationRunAt": { "type": "string", "format": "date-time" },
+        "lastIntegrationError": { "type": "string" },
+        "updatedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teacherSchedulingEnabled", "defaultSessionDurationMinutes", "defaultTimeZone", "reminder24hEnabled", "reminder30mEnabled", "homeworkMaxFileSizeMb", "registrationOpen", "teacherAvailabilityRequestsEnabled", "calendarIntegrationStatus", "driveIntegrationStatus", "emailIntegrationStatus", "updatedByUid", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Authoritative administrator registry."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "User profiles with role and approval status."
+    },
+    "/courses/{courseId}": {
+      "schema": { "$ref": "#/entities/Course" },
+      "description": "Academic courses."
+    },
+    "/enrollments/{enrollmentId}": {
+      "schema": { "$ref": "#/entities/Enrollment" },
+      "description": "Student-course enrollments."
+    },
+    "/teacher_student_assignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/TeacherStudentAssignment" },
+      "description": "Relational assignments between teachers, students, and courses."
+    },
+    "/teacher_availability/{teacherId}": {
+      "schema": { "$ref": "#/entities/TeacherAvailability" },
+      "description": "Weekly availability schedule per teacher."
+    },
+    "/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ClassSession" },
+      "description": "Scheduled online class sessions."
+    },
+    "/homework/{homeworkId}": {
+      "schema": { "$ref": "#/entities/Homework" },
+      "description": "Per-student homework assignments, submissions, and teacher feedback."
+    },
+    "/attendance/{attendanceId}": {
+      "schema": { "$ref": "#/entities/AttendanceRecord" },
+      "description": "Session attendance records."
+    },
+    "/session_notes/{noteId}": {
+      "schema": { "$ref": "#/entities/SessionNote" },
+      "description": "Post-session teacher notes."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/NotificationItem" },
+      "description": "In-app and email notification records."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Audience-scoped announcements."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable administrative and activity audit log."
+    },
+    "/application_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/ApplicationSettings" },
+      "description": "Global application settings and integration status."
+    }
+  }
+}

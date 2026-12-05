@@ -1,0 +1,551 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Book
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.FactCheck
+import androidx.compose.material.icons.filled.Grading
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SupervisorAccount
+import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.Book
+import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.Campaign
+import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.FactCheck
+import androidx.compose.material.icons.outlined.Grading
+import androidx.compose.material.icons.outlined.Group
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.School
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SupervisorAccount
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.model.UserAccount
+import com.example.data.model.UserRole
+import com.example.ui.components.ErrorBanner
+import com.example.ui.components.OfflineBanner
+import com.example.ui.components.StatusPill
+import com.example.ui.theme.OctaveNavy800
+import com.example.ui.viewmodel.OctaveDashboardState
+import com.example.ui.viewmodel.OctaveViewModel
+import kotlinx.coroutines.launch
+
+private data class PortalDestination(
+    val id: String,
+    val label: String,
+    val icon: ImageVector,
+    val selectedIcon: ImageVector,
+    val primaryBottomBar: Boolean = false
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun OctavePortalShell(
+    account: UserAccount,
+    state: OctaveDashboardState,
+    viewModel: OctaveViewModel,
+    onSignOut: () -> Unit
+) {
+    val role = account.roleEnum
+    val destinations = remember(role) { destinationsForRole(role) }
+    var currentTab by rememberSaveable(role.name) { mutableStateOf("dashboard") }
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(state.snackbarMessage) {
+        val msg = state.snackbarMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.consumeSnackbar()
+        }
+    }
+
+    // Back navigation returns to Dashboard from secondary screens
+    BackHandler(enabled = currentTab != "dashboard") {
+        currentTab = "dashboard"
+    }
+
+    val unreadNotifications = state.notifications.count { !it.read }
+    val currentDest = destinations.firstOrNull { it.id == currentTab } ?: destinations.first()
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isWideScreen = maxWidth >= 840.dp
+
+        if (isWideScreen) {
+            // Desktop / Tablet Canonical Sidebar Layout
+            Row(modifier = Modifier.fillMaxSize()) {
+                Surface(
+                    color = OctaveNavy800,
+                    contentColor = Color.White,
+                    modifier = Modifier
+                        .width(256.dp)
+                        .fillMaxHeight()
+                ) {
+                    SidebarContent(
+                        account = account,
+                        destinations = destinations,
+                        currentTab = currentTab,
+                        unreadNotifications = unreadNotifications,
+                        darkSurface = true,
+                        onSelect = { currentTab = it },
+                        onSignOut = onSignOut
+                    )
+                }
+
+                Scaffold(
+                    snackbarHost = { SnackbarHost(snackbarHostState) },
+                    containerColor = MaterialTheme.colorScheme.background,
+                    topBar = {
+                        TopAppBar(
+                            title = { Text(currentDest.label, style = MaterialTheme.typography.titleLarge) },
+                            colors = TopAppBarDefaults.topAppBarColors(
+                                containerColor = MaterialTheme.colorScheme.surface
+                            ),
+                            actions = {
+                                NotificationBellButton(unreadNotifications) { currentTab = "notifications" }
+                            }
+                        )
+                    }
+                ) { padding ->
+                    PortalBody(
+                        account = account,
+                        state = state,
+                        viewModel = viewModel,
+                        currentTab = currentTab,
+                        onNavigate = { currentTab = it },
+                        onSignOut = onSignOut,
+                        modifier = Modifier.padding(padding)
+                    )
+                }
+            }
+        } else {
+            // Mobile Adaptive Drawer + Compact Bottom NavigationBar Layout
+            ModalNavigationDrawer(
+                drawerState = drawerState,
+                drawerContent = {
+                    ModalDrawerSheet(modifier = Modifier.width(292.dp)) {
+                        SidebarContent(
+                            account = account,
+                            destinations = destinations,
+                            currentTab = currentTab,
+                            unreadNotifications = unreadNotifications,
+                            darkSurface = false,
+                            onSelect = { id ->
+                                currentTab = id
+                                scope.launch { drawerState.close() }
+                            },
+                            onSignOut = onSignOut
+                        )
+                    }
+                }
+            ) {
+                val bottomTabs = remember(destinations) { destinations.filter { it.primaryBottomBar } }
+                Scaffold(
+                    snackbarHost = { SnackbarHost(snackbarHostState) },
+                    containerColor = MaterialTheme.colorScheme.background,
+                    topBar = {
+                        TopAppBar(
+                            title = {
+                                Column {
+                                    Text(currentDest.label, style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        "OCTAVE TUTORS • ${role.name}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            },
+                            navigationIcon = {
+                                IconButton(
+                                    onClick = { scope.launch { drawerState.open() } },
+                                    modifier = Modifier.testTag("open_nav_drawer_button")
+                                ) {
+                                    Icon(Icons.Filled.Menu, contentDescription = "Open navigation menu")
+                                }
+                            },
+                            actions = {
+                                NotificationBellButton(unreadNotifications) { currentTab = "notifications" }
+                            },
+                            colors = TopAppBarDefaults.topAppBarColors(
+                                containerColor = MaterialTheme.colorScheme.surface
+                            )
+                        )
+                    },
+                    bottomBar = {
+                        NavigationBar(
+                            windowInsets = WindowInsets.navigationBars,
+                            containerColor = MaterialTheme.colorScheme.surface
+                        ) {
+                            bottomTabs.forEach { dest ->
+                                val selected = currentTab == dest.id
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { currentTab = dest.id },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) dest.selectedIcon else dest.icon,
+                                            contentDescription = dest.label
+                                        )
+                                    },
+                                    label = { Text(dest.label, maxLines = 1) },
+                                    modifier = Modifier.testTag("bottom_nav_${dest.id}")
+                                )
+                            }
+                        }
+                    }
+                ) { padding ->
+                    PortalBody(
+                        account = account,
+                        state = state,
+                        viewModel = viewModel,
+                        currentTab = currentTab,
+                        onNavigate = { currentTab = it },
+                        onSignOut = onSignOut,
+                        modifier = Modifier.padding(padding)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotificationBellButton(unreadCount: Int, onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = Modifier.testTag("top_notifications_button")) {
+        BadgedBox(
+            badge = {
+                if (unreadCount > 0) {
+                    Badge { Text(unreadCount.coerceAtMost(99).toString()) }
+                }
+            }
+        ) {
+            Icon(Icons.Outlined.Notifications, contentDescription = "Notifications")
+        }
+    }
+}
+
+@Composable
+private fun SidebarContent(
+    account: UserAccount,
+    destinations: List<PortalDestination>,
+    currentTab: String,
+    unreadNotifications: Int,
+    darkSurface: Boolean,
+    onSelect: (String) -> Unit,
+    onSignOut: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = 16.dp, horizontal = 12.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.ic_octave_emblem),
+                contentDescription = "Octave Tutors emblem",
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+            )
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text(
+                    text = "OCTAVE TUTORS",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = if (darkSurface) Color.White else MaterialTheme.colorScheme.primary
+                )
+                StatusPill(text = account.role)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = account.fullName,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (darkSurface) Color.White.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.padding(horizontal = 8.dp)
+        )
+        Text(
+            text = account.email,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (darkSurface) Color.White.copy(alpha = 0.6f) else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 8.dp)
+        )
+        Spacer(Modifier.height(12.dp))
+        HorizontalDivider(color = if (darkSurface) Color.White.copy(alpha = 0.14f) else MaterialTheme.colorScheme.outlineVariant)
+        Spacer(Modifier.height(8.dp))
+
+        destinations.forEach { dest ->
+            val selected = dest.id == currentTab
+            if (darkSurface) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (selected) Color.White.copy(alpha = 0.14f) else Color.Transparent)
+                        .clickable { onSelect(dest.id) }
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .testTag("nav_${dest.id}")
+                ) {
+                    Icon(
+                        imageVector = if (selected) dest.selectedIcon else dest.icon,
+                        contentDescription = dest.label,
+                        tint = if (selected) Color.White else Color.White.copy(alpha = 0.72f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = dest.label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (selected) Color.White else Color.White.copy(alpha = 0.78f),
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (dest.id == "notifications" && unreadNotifications > 0) {
+                        Badge { Text(unreadNotifications.toString()) }
+                    }
+                }
+                Spacer(Modifier.height(2.dp))
+            } else {
+                NavigationDrawerItem(
+                    label = { Text(dest.label) },
+                    selected = selected,
+                    onClick = { onSelect(dest.id) },
+                    icon = { Icon(if (selected) dest.selectedIcon else dest.icon, contentDescription = dest.label) },
+                    badge = if (dest.id == "notifications" && unreadNotifications > 0) {
+                        { Badge { Text(unreadNotifications.toString()) } }
+                    } else null,
+                    modifier = Modifier.testTag("nav_${dest.id}")
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        HorizontalDivider(color = if (darkSurface) Color.White.copy(alpha = 0.14f) else MaterialTheme.colorScheme.outlineVariant)
+        Spacer(Modifier.height(8.dp))
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onSignOut)
+                .padding(horizontal = 12.dp, vertical = 12.dp)
+                .testTag("drawer_sign_out_button")
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Outlined.Logout,
+                contentDescription = "Sign Out",
+                tint = if (darkSurface) Color.White.copy(alpha = 0.8f) else MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(Modifier.width(12.dp))
+            Text(
+                text = "Sign Out",
+                style = MaterialTheme.typography.labelLarge,
+                color = if (darkSurface) Color.White.copy(alpha = 0.85f) else MaterialTheme.colorScheme.error
+            )
+        }
+    }
+}
+
+@Composable
+private fun PortalBody(
+    account: UserAccount,
+    state: OctaveDashboardState,
+    viewModel: OctaveViewModel,
+    currentTab: String,
+    onNavigate: (String) -> Unit,
+    onSignOut: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier.fillMaxSize()) {
+        OfflineBanner(isOffline = state.isOffline)
+        if (state.isBusy) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState()),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 960.dp)
+                    .fillMaxWidth()
+                    .padding(16.dp)
+            ) {
+                ErrorBanner(message = state.errorBanner, onDismiss = { viewModel.dismissErrorBanner() })
+
+                when (account.roleEnum) {
+                    UserRole.ADMIN -> when (currentTab) {
+                        "dashboard" -> AdminDashboardScreen(state, onQuickNavigate = onNavigate)
+                        "students" -> AdminUsersManagementScreen(UserRole.STUDENT, state, viewModel)
+                        "teachers" -> AdminUsersManagementScreen(UserRole.TEACHER, state, viewModel)
+                        "courses" -> AdminCoursesScreen(state, viewModel)
+                        "enrollments" -> AdminEnrollmentsAndAssignmentsScreen(state, viewModel)
+                        "sessions" -> SchedulingAndCalendarScreen(account, state, viewModel, initialCalendarMode = false)
+                        "calendar" -> SchedulingAndCalendarScreen(account, state, viewModel, initialCalendarMode = true)
+                        "homework" -> HomeworkManagementScreen(account, state, viewModel)
+                        "attendance" -> AttendanceScreen(account, state, viewModel)
+                        "notifications" -> NotificationsScreen(state, viewModel)
+                        "announcements" -> AnnouncementsScreen(account, state, viewModel)
+                        "reports" -> ReportsAnalyticsScreen(account, state)
+                        "audit_logs" -> AuditLogsScreen(state)
+                        "settings" -> AdminSettingsScreen(state, viewModel)
+                        else -> AdminDashboardScreen(state, onQuickNavigate = onNavigate)
+                    }
+                    UserRole.TEACHER -> when (currentTab) {
+                        "dashboard" -> TeacherDashboardScreen(account, state, onNavigate = onNavigate)
+                        "my_students" -> TeacherMyStudentsScreen(state)
+                        "schedule" -> SchedulingAndCalendarScreen(account, state, viewModel, initialCalendarMode = false)
+                        "calendar" -> SchedulingAndCalendarScreen(account, state, viewModel, initialCalendarMode = true)
+                        "homework" -> HomeworkManagementScreen(account, state, viewModel)
+                        "attendance" -> AttendanceScreen(account, state, viewModel)
+                        "history" -> SchedulingAndCalendarScreen(account, state, viewModel, historyOnly = true)
+                        "announcements" -> AnnouncementsScreen(account, state, viewModel)
+                        "notifications" -> NotificationsScreen(state, viewModel)
+                        "profile" -> UserProfileScreen(account, state, viewModel, onSignOut)
+                        else -> TeacherDashboardScreen(account, state, onNavigate = onNavigate)
+                    }
+                    UserRole.STUDENT -> when (currentTab) {
+                        "dashboard" -> StudentDashboardScreen(account, state, onNavigate = onNavigate)
+                        "classes" -> SchedulingAndCalendarScreen(account, state, viewModel, initialCalendarMode = false)
+                        "calendar" -> SchedulingAndCalendarScreen(account, state, viewModel, initialCalendarMode = true)
+                        "homework" -> HomeworkManagementScreen(account, state, viewModel)
+                        "progress" -> StudentProgressScreen(state)
+                        "history" -> SchedulingAndCalendarScreen(account, state, viewModel, historyOnly = true)
+                        "announcements" -> AnnouncementsScreen(account, state, viewModel)
+                        "notifications" -> NotificationsScreen(state, viewModel)
+                        "profile" -> UserProfileScreen(account, state, viewModel, onSignOut)
+                        else -> StudentDashboardScreen(account, state, onNavigate = onNavigate)
+                    }
+                }
+                Spacer(Modifier.height(24.dp))
+            }
+        }
+    }
+}
+
+private fun destinationsForRole(role: UserRole): List<PortalDestination> = when (role) {
+    UserRole.ADMIN -> listOf(
+        PortalDestination("dashboard", "Dashboard", Icons.Outlined.Dashboard, Icons.Filled.Dashboard, true),
+        PortalDestination("students", "Students", Icons.Outlined.School, Icons.Filled.School, true),
+        PortalDestination("teachers", "Teachers", Icons.Outlined.SupervisorAccount, Icons.Filled.SupervisorAccount),
+        PortalDestination("courses", "Courses", Icons.Outlined.Book, Icons.Filled.Book),
+        PortalDestination("enrollments", "Enrollments", Icons.Outlined.Group, Icons.Filled.Group),
+        PortalDestination("sessions", "Sessions", Icons.Outlined.Schedule, Icons.Filled.Schedule, true),
+        PortalDestination("calendar", "Calendar", Icons.Outlined.CalendarMonth, Icons.Filled.CalendarMonth),
+        PortalDestination("homework", "Homework", Icons.Outlined.Grading, Icons.Filled.Grading, true),
+        PortalDestination("attendance", "Attendance", Icons.Outlined.FactCheck, Icons.Filled.FactCheck),
+        PortalDestination("notifications", "Notifications", Icons.Outlined.Notifications, Icons.Filled.Notifications),
+        PortalDestination("announcements", "Announcements", Icons.Outlined.Campaign, Icons.Filled.Campaign),
+        PortalDestination("reports", "Reports", Icons.Outlined.BarChart, Icons.Filled.BarChart),
+        PortalDestination("audit_logs", "Audit Logs", Icons.Outlined.History, Icons.Filled.History),
+        PortalDestination("settings", "Settings", Icons.Outlined.Settings, Icons.Filled.Settings, true)
+    )
+    UserRole.TEACHER -> listOf(
+        PortalDestination("dashboard", "Dashboard", Icons.Outlined.Dashboard, Icons.Filled.Dashboard, true),
+        PortalDestination("my_students", "My Students", Icons.Outlined.School, Icons.Filled.School, true),
+        PortalDestination("schedule", "My Schedule", Icons.Outlined.Schedule, Icons.Filled.Schedule, true),
+        PortalDestination("calendar", "Calendar", Icons.Outlined.CalendarMonth, Icons.Filled.CalendarMonth),
+        PortalDestination("homework", "Homework", Icons.Outlined.Grading, Icons.Filled.Grading, true),
+        PortalDestination("attendance", "Attendance", Icons.Outlined.FactCheck, Icons.Filled.FactCheck),
+        PortalDestination("history", "Session History", Icons.Outlined.History, Icons.Filled.History),
+        PortalDestination("announcements", "Announcements", Icons.Outlined.Campaign, Icons.Filled.Campaign),
+        PortalDestination("notifications", "Notifications", Icons.Outlined.Notifications, Icons.Filled.Notifications),
+        PortalDestination("profile", "My Profile", Icons.Outlined.Person, Icons.Filled.Person, true)
+    )
+    UserRole.STUDENT -> listOf(
+        PortalDestination("dashboard", "Dashboard", Icons.Outlined.Dashboard, Icons.Filled.Dashboard, true),
+        PortalDestination("classes", "My Classes", Icons.Outlined.Schedule, Icons.Filled.Schedule, true),
+        PortalDestination("calendar", "My Calendar", Icons.Outlined.CalendarMonth, Icons.Filled.CalendarMonth),
+        PortalDestination("homework", "My Homework", Icons.Outlined.Grading, Icons.Filled.Grading, true),
+        PortalDestination("progress", "My Progress", Icons.Outlined.BarChart, Icons.Filled.BarChart, true),
+        PortalDestination("history", "Session History", Icons.Outlined.History, Icons.Filled.History),
+        PortalDestination("announcements", "Announcements", Icons.Outlined.Campaign, Icons.Filled.Campaign),
+        PortalDestination("notifications", "Notifications", Icons.Outlined.Notifications, Icons.Filled.Notifications),
+        PortalDestination("profile", "My Profile", Icons.Outlined.Person, Icons.Filled.Person, true)
+    )
+}

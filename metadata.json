@@ -1,0 +1,6 @@
+{
+  "name": "Octave Tutors",
+  "description": "Educational management platform for admins, teachers, and students with role-based portals, class scheduling, homework workflows, attendance, and analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

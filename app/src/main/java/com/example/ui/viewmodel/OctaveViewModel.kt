@@ -1,0 +1,891 @@
+package com.example.ui.viewmodel
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.util.Base64
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.firestore.unwrapFirestoreFlowError
+import com.example.data.integration.GoogleAppsScriptClient
+import com.example.data.model.AccountStatus
+import com.example.data.model.Announcement
+import com.example.data.model.ApplicationSettings
+import com.example.data.model.AttendanceRecord
+import com.example.data.model.AuditLog
+import com.example.data.model.ClassSession
+import com.example.data.model.Course
+import com.example.data.model.DEFAULT_TIMEZONE
+import com.example.data.model.Enrollment
+import com.example.data.model.Homework
+import com.example.data.model.NotificationItem
+import com.example.data.model.SessionNote
+import com.example.data.model.TeacherAvailability
+import com.example.data.model.TeacherStudentAssignment
+import com.example.data.model.UiState
+import com.example.data.model.UserAccount
+import com.example.data.model.UserRole
+import com.example.data.model.isAuthorizedAdminEmail
+import com.example.data.repository.AcademicRepository
+import com.example.data.repository.OctaveRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+
+data class OtpUiState(
+    val sent: Boolean = false,
+    val verified: Boolean = false,
+    val sending: Boolean = false,
+    val verifying: Boolean = false,
+    val cooldownSeconds: Int = 0,
+    val message: String? = null,
+    val error: String? = null
+)
+
+data class OctaveDashboardState(
+    val accountState: UiState<UserAccount?> = UiState.Loading,
+    val users: List<UserAccount> = emptyList(),
+    val courses: List<Course> = emptyList(),
+    val enrollments: List<Enrollment> = emptyList(),
+    val assignments: List<TeacherStudentAssignment> = emptyList(),
+    val availabilities: List<TeacherAvailability> = emptyList(),
+    val sessions: List<ClassSession> = emptyList(),
+    val homework: List<Homework> = emptyList(),
+    val attendance: List<AttendanceRecord> = emptyList(),
+    val sessionNotes: List<SessionNote> = emptyList(),
+    val notifications: List<NotificationItem> = emptyList(),
+    val announcements: List<Announcement> = emptyList(),
+    val auditLogs: List<AuditLog> = emptyList(),
+    val settings: ApplicationSettings = ApplicationSettings(),
+    val otpState: OtpUiState = OtpUiState(),
+    val isBusy: Boolean = false,
+    val isOffline: Boolean = false,
+    val snackbarMessage: String? = null,
+    val errorBanner: String? = null
+)
+
+class OctaveViewModel(
+    private val repository: OctaveRepository,
+    private val academicRepository: AcademicRepository,
+    private val integrationClient: GoogleAppsScriptClient,
+    private val currentUserId: String,
+    private val currentUserEmail: String,
+    private val connectivityManager: ConnectivityManager? = null
+) : ViewModel() {
+
+    private val _state = MutableStateFlow(OctaveDashboardState())
+    val state: StateFlow<OctaveDashboardState> = _state.asStateFlow()
+
+    private var activeRole: UserRole? = null
+    private val roleJobs = mutableListOf<Job>()
+    private var cooldownJob: Job? = null
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            _state.update { it.copy(isOffline = false) }
+        }
+        override fun onLost(network: Network) {
+            _state.update { it.copy(isOffline = !checkIsOnline()) }
+        }
+    }
+
+    init {
+        _state.update { it.copy(isOffline = !checkIsOnline()) }
+        try {
+            connectivityManager?.registerDefaultNetworkCallback(networkCallback)
+        } catch (_: Exception) { /* Ignore on restricted environments */ }
+
+        startAccountBootstrapAndObservation()
+    }
+
+    private fun checkIsOnline(): Boolean {
+        val cm = connectivityManager ?: return true
+        val active = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    private fun startAccountBootstrapAndObservation() {
+        viewModelScope.launch {
+            if (isAuthorizedAdminEmail(currentUserEmail)) {
+                repository.bootstrapAdminIfAuthorized()
+            }
+            // Observe global settings even during onboarding (to know if OTP Apps Script is configured)
+            launch {
+                repository.observeSettings()
+                    .catch { err ->
+                        val root = unwrapFirestoreFlowError(err)
+                        Log.w(TAG, "Settings observer warning: ${root.message}")
+                    }
+                    .collect { settings ->
+                        _state.update { it.copy(settings = settings) }
+                    }
+            }
+            // Observe current user account profile
+            repository.observeUserAccount(currentUserId)
+                .catch { error ->
+                    val root = unwrapFirestoreFlowError(error)
+                    Log.w(TAG, "Account observation failed", root)
+                    _state.update {
+                        it.copy(accountState = UiState.Error(root.message ?: "Failed to load user profile"))
+                    }
+                }
+                .collect { account ->
+                    _state.update { it.copy(accountState = UiState.Success(account)) }
+                    if (account != null && account.statusEnum == AccountStatus.ACTIVE) {
+                        ensureRoleListeners(account.roleEnum)
+                    } else {
+                        clearRoleListeners()
+                    }
+                }
+        }
+    }
+
+    private fun clearRoleListeners() {
+        roleJobs.forEach { it.cancel() }
+        roleJobs.clear()
+        activeRole = null
+    }
+
+    private fun ensureRoleListeners(role: UserRole) {
+        if (activeRole == role && roleJobs.isNotEmpty()) return
+        clearRoleListeners()
+        activeRole = role
+
+        fun <T> launchStream(
+            label: String,
+            flow: kotlinx.coroutines.flow.Flow<T>,
+            onEmit: (OctaveDashboardState, T) -> OctaveDashboardState
+        ) {
+            roleJobs += viewModelScope.launch {
+                flow.catch { err ->
+                    val root = unwrapFirestoreFlowError(err)
+                    Log.w(TAG, "Stream $label error", root)
+                    _state.update { it.copy(errorBanner = "Unable to sync $label: ${root.message}") }
+                }.collect { value ->
+                    _state.update { onEmit(it, value) }
+                }
+            }
+        }
+
+        if (role == UserRole.ADMIN) {
+            launchStream("users", repository.observeAllUsers()) { s, list -> s.copy(users = list) }
+            launchStream("audit logs", repository.observeAuditLogs()) { s, list -> s.copy(auditLogs = list) }
+        }
+        launchStream("courses", repository.observeCourses(role, currentUserId)) { s, list -> s.copy(courses = list) }
+        if (role == UserRole.ADMIN || role == UserRole.STUDENT) {
+            launchStream("enrollments", repository.observeEnrollments(role, currentUserId)) { s, list -> s.copy(enrollments = list) }
+        }
+        launchStream("assignments", repository.observeAssignments(role, currentUserId)) { s, list -> s.copy(assignments = list) }
+        if (role == UserRole.ADMIN || role == UserRole.TEACHER) {
+            launchStream("availability", repository.observeTeacherAvailability(role, currentUserId)) { s, list -> s.copy(availabilities = list) }
+        }
+        launchStream("sessions", academicRepository.observeSessions(role, currentUserId)) { s, list -> s.copy(sessions = list) }
+        launchStream("homework", academicRepository.observeHomework(role, currentUserId)) { s, list -> s.copy(homework = list) }
+        launchStream("attendance", academicRepository.observeAttendance(role, currentUserId)) { s, list -> s.copy(attendance = list) }
+        launchStream("session notes", academicRepository.observeSessionNotes(role, currentUserId)) { s, list -> s.copy(sessionNotes = list) }
+        launchStream("notifications", repository.observeNotifications(role, currentUserId)) { s, list -> s.copy(notifications = list) }
+        launchStream("announcements", repository.observeAnnouncements(role, currentUserId)) { s, list -> s.copy(announcements = list) }
+    }
+
+    fun consumeSnackbar() = _state.update { it.copy(snackbarMessage = null) }
+    fun dismissErrorBanner() = _state.update { it.copy(errorBanner = null) }
+
+    private fun showToast(msg: String) = _state.update { it.copy(snackbarMessage = msg) }
+    private fun showError(msg: String) = _state.update { it.copy(errorBanner = msg) }
+
+    // ---------------------------------------------------------
+    // Registration & Real Apps Script OTP Flow
+    // ---------------------------------------------------------
+    fun sendRegistrationOtp() {
+        val webhook = _state.value.settings.appsScriptWebhookUrl
+        if (!integrationClient.isValidAppsScriptUrl(webhook)) {
+            _state.update {
+                it.copy(
+                    otpState = it.otpState.copy(
+                        error = "Email OTP service (Apps Script MailApp) is not yet configured by the administrator."
+                    )
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(otpState = it.otpState.copy(sending = true, error = null)) }
+            val result = integrationClient.sendOtp(webhook, currentUserEmail)
+            if (result.ok) {
+                _state.update {
+                    it.copy(
+                        otpState = it.otpState.copy(
+                            sending = false,
+                            sent = true,
+                            cooldownSeconds = 60,
+                            message = "6-digit OTP sent from octave.tutors@gmail.com (expires in 5 min)."
+                        )
+                    )
+                }
+                startOtpCooldown()
+            } else {
+                _state.update {
+                    it.copy(otpState = it.otpState.copy(sending = false, error = result.error ?: "Failed to send OTP"))
+                }
+            }
+        }
+    }
+
+    private fun startOtpCooldown() {
+        cooldownJob?.cancel()
+        cooldownJob = viewModelScope.launch {
+            for (sec in 60 downTo 0) {
+                _state.update { it.copy(otpState = it.otpState.copy(cooldownSeconds = sec)) }
+                if (sec > 0) delay(1000L)
+            }
+        }
+    }
+
+    fun verifyRegistrationOtp(code: String) {
+        val webhook = _state.value.settings.appsScriptWebhookUrl
+        viewModelScope.launch {
+            _state.update { it.copy(otpState = it.otpState.copy(verifying = true, error = null)) }
+            val result = integrationClient.verifyOtp(webhook, currentUserEmail, code)
+            if (result.ok && result.verified) {
+                _state.update {
+                    it.copy(
+                        otpState = it.otpState.copy(
+                            verifying = false,
+                            verified = true,
+                            message = "Email verified via 6-digit OTP."
+                        )
+                    )
+                }
+            } else {
+                _state.update {
+                    it.copy(otpState = it.otpState.copy(verifying = false, error = result.error ?: "Invalid OTP"))
+                }
+            }
+        }
+    }
+
+    fun submitRegistration(
+        role: UserRole,
+        fullName: String,
+        parentEmail: String?,
+        courseInterest: String?,
+        subjectExpertise: String?,
+        bio: String?
+    ) {
+        val webhookConfigured = integrationClient.isValidAppsScriptUrl(_state.value.settings.appsScriptWebhookUrl)
+        val otpVerified = _state.value.otpState.verified
+        if (webhookConfigured && !otpVerified) {
+            showError("Please complete the 6-digit email OTP verification before submitting.")
+            return
+        }
+        runMutation("Registration submitted for administrator approval.") {
+            repository.submitRegistration(
+                role = role,
+                fullName = fullName,
+                parentEmail = parentEmail,
+                courseInterest = courseInterest,
+                subjectExpertise = subjectExpertise,
+                bio = bio,
+                emailOtpVerified = otpVerified
+            )
+        }
+    }
+
+    fun updateProfile(
+        fullName: String,
+        parentEmail: String?,
+        courseInterest: String?,
+        subjectExpertise: String?,
+        bio: String?,
+        preferredTimeZone: String
+    ) = runMutation("Profile updated.") {
+        repository.updateOwnProfile(fullName, parentEmail, courseInterest, subjectExpertise, bio, preferredTimeZone)
+    }
+
+    // ---------------------------------------------------------
+    // Admin Actions: Users, Courses, Enrollments, Assignments
+    // ---------------------------------------------------------
+    fun adminCreateUser(
+        role: UserRole,
+        fullName: String,
+        email: String,
+        parentEmail: String?,
+        courseInterest: String?,
+        subjectExpertise: String?,
+        bio: String?,
+        canScheduleSessions: Boolean
+    ) = runMutation("${role.name.lowercase().replaceFirstChar { it.uppercase() }} account created.") {
+        repository.adminCreateUser(role, fullName, email, parentEmail, courseInterest, subjectExpertise, bio, canScheduleSessions).map { Unit }
+    }
+
+    fun adminUpdateUserStatus(user: UserAccount, newStatus: String) =
+        runMutation("Updated ${user.fullName} to ${newStatus.replace("_", " ")}.") {
+            repository.adminUpdateUserStatus(user.uid, user.fullName, newStatus)
+        }
+
+    fun adminToggleTeacherScheduling(teacher: UserAccount, enabled: Boolean) =
+        runMutation("Scheduling ${if (enabled) "enabled" else "restricted"} for ${teacher.fullName}.") {
+            repository.adminToggleTeacherScheduling(teacher.uid, teacher.fullName, enabled)
+        }
+
+    fun createCourse(name: String, description: String, subject: String, durationWeeks: Long) =
+        runMutation("Course '$name' created.") {
+            repository.createCourse(name, description, subject, durationWeeks).map { Unit }
+        }
+
+    fun updateCourseStatus(course: Course, newStatus: String) =
+        runMutation("Course '${course.name}' marked $newStatus.") {
+            repository.updateCourseStatus(course.id, course.name, newStatus)
+        }
+
+    fun enrollStudent(student: UserAccount, course: Course) =
+        runMutation("Enrolled ${student.fullName} in ${course.name}.") {
+            repository.enrollStudentInCourse(student.uid, student.fullName, course.id, course.name).map { Unit }
+        }
+
+    fun assignTeacherToStudent(teacher: UserAccount, student: UserAccount, course: Course) =
+        runMutation("Assigned ${teacher.fullName} to ${student.fullName} for ${course.name}.") {
+            repository.createAssignment(
+                teacherId = teacher.uid,
+                teacherName = teacher.fullName,
+                studentId = student.uid,
+                studentName = student.fullName,
+                courseId = course.id,
+                courseName = course.name
+            ).map { Unit }
+        }
+
+    fun updateAssignmentStatus(assignmentId: String, newStatus: String) =
+        runMutation("Assignment updated to $newStatus.") {
+            repository.updateAssignmentStatus(assignmentId, newStatus)
+        }
+
+    fun saveAvailability(availability: TeacherAvailability, isAdminSave: Boolean) =
+        runMutation(if (isAdminSave) "Teacher availability saved." else "Availability change request sent to Admin.") {
+            repository.saveTeacherAvailability(availability, isAdminSave)
+        }
+
+    // ---------------------------------------------------------
+    // Scheduling with Conflict Detection, Availability Check & Google Meet
+    // ---------------------------------------------------------
+    fun scheduleSession(
+        title: String,
+        studentId: String,
+        studentName: String,
+        teacherId: String,
+        teacherName: String,
+        courseId: String,
+        courseName: String,
+        sessionDate: String, // YYYY-MM-DD
+        startTime: String,   // HH:mm
+        endTime: String,     // HH:mm
+        timeZone: String,
+        topic: String,
+        overrideAvailability: Boolean
+    ) {
+        val currentAcc = (_state.value.accountState as? UiState.Success)?.data ?: return
+        val actorRole = currentAcc.roleEnum
+        if (actorRole == UserRole.TEACHER) {
+            if (!_state.value.settings.teacherSchedulingEnabled || !currentAcc.canScheduleSessions) {
+                showError("Session scheduling is restricted by the administrator.")
+                return
+            }
+            val assigned = _state.value.assignments.any {
+                it.teacherId == currentUserId && it.studentId == studentId && it.status == "ACTIVE"
+            }
+            if (!assigned) {
+                showError("Teachers can only schedule sessions for their assigned students.")
+                return
+            }
+        }
+
+        val parsedTimes = parseSessionInterval(sessionDate, startTime, endTime, timeZone)
+        if (parsedTimes == null) {
+            showError("Invalid date/time format. Use YYYY-MM-DD and HH:mm with end time after start time.")
+            return
+        }
+        val (startMs, endMs, startIso, endIso) = parsedTimes
+
+        // 1. Overlapping session conflict check for both Teacher and Student
+        val activeSessions = _state.value.sessions.filter { it.status != "CANCELLED" }
+        val teacherConflict = activeSessions.firstOrNull {
+            it.teacherId == teacherId && startMs < it.endEpochMillis && endMs > it.startEpochMillis
+        }
+        if (teacherConflict != null) {
+            showError("Scheduling conflict: $teacherName already has '${teacherConflict.title}' (${teacherConflict.startTime}–${teacherConflict.endTime}).")
+            return
+        }
+        val studentConflict = activeSessions.firstOrNull {
+            it.studentId == studentId && startMs < it.endEpochMillis && endMs > it.startEpochMillis
+        }
+        if (studentConflict != null) {
+            showError("Scheduling conflict: $studentName already has '${studentConflict.title}' (${studentConflict.startTime}–${studentConflict.endTime}).")
+            return
+        }
+
+        // 2. Teacher weekly availability validation (unless Admin explicitly overrides)
+        val availability = _state.value.availabilities.firstOrNull { it.teacherId == teacherId }
+        if (availability != null && !(actorRole == UserRole.ADMIN && overrideAvailability)) {
+            val availabilityWarning = checkAvailabilityWindow(availability, sessionDate, startTime, endTime)
+            if (availabilityWarning != null) {
+                showError(availabilityWarning)
+                return
+            }
+        }
+
+        viewModelScope.launch {
+            _state.update { it.copy(isBusy = true, errorBanner = null) }
+            try {
+                val webhook = _state.value.settings.appsScriptWebhookUrl
+                val calendarConfigured = integrationClient.isValidAppsScriptUrl(webhook)
+                val initialMeetStatus = if (calendarConfigured) "PENDING" else "NOT_CONFIGURED"
+
+                val createResult = academicRepository.createSession(
+                    title = title,
+                    studentId = studentId,
+                    studentName = studentName,
+                    teacherId = teacherId,
+                    teacherName = teacherName,
+                    courseId = courseId,
+                    courseName = courseName,
+                    sessionDate = sessionDate,
+                    startTime = startTime,
+                    endTime = endTime,
+                    startEpochMillis = startMs,
+                    endEpochMillis = endMs,
+                    timeZone = timeZone,
+                    topic = topic,
+                    createdByRole = actorRole,
+                    meetStatus = initialMeetStatus
+                )
+
+                val sessionId = createResult.getOrElse {
+                    showError(it.localizedMessage ?: "Failed to schedule session")
+                    return@launch
+                }
+
+                if (calendarConfigured) {
+                    val attendeeEmails = _state.value.users
+                        .filter { it.uid == teacherId || it.uid == studentId }
+                        .map { it.email }
+                    val meetRes = integrationClient.createMeetSession(
+                        webhookUrl = webhook,
+                        sessionId = sessionId,
+                        title = title,
+                        courseName = courseName,
+                        topic = topic,
+                        startIso = startIso,
+                        endIso = endIso,
+                        timeZone = timeZone,
+                        attendeeEmails = attendeeEmails
+                    )
+                    academicRepository.updateSessionMeetData(
+                        sessionId = sessionId,
+                        meetUrl = meetRes.meetUrl,
+                        calendarEventId = meetRes.calendarEventId,
+                        meetStatus = meetRes.conferenceStatus,
+                        meetError = meetRes.error
+                    )
+                    showToast(
+                        if (meetRes.ok) "Session scheduled with Google Meet link."
+                        else "Session saved; Meet link generation failed (tap Retry on session card)."
+                    )
+                } else {
+                    showToast("Session scheduled. Connect Google Calendar in Settings to auto-generate Meet links.")
+                }
+            } finally {
+                _state.update { it.copy(isBusy = false) }
+            }
+        }
+    }
+
+    fun retryMeetGeneration(session: ClassSession) {
+        val webhook = _state.value.settings.appsScriptWebhookUrl
+        if (!integrationClient.isValidAppsScriptUrl(webhook)) {
+            showError("Configure Google Calendar Apps Script Web App URL in Admin Settings first.")
+            return
+        }
+        val parsed = parseSessionInterval(session.sessionDate, session.startTime, session.endTime, session.timeZone)
+            ?: run {
+                showError("Session date/time cannot be formatted for Google Calendar.")
+                return
+            }
+        viewModelScope.launch {
+            _state.update { it.copy(isBusy = true) }
+            try {
+                academicRepository.updateSessionMeetData(session.id, null, session.calendarEventId, "PENDING", null)
+                val attendeeEmails = _state.value.users
+                    .filter { it.uid == session.teacherId || it.uid == session.studentId }
+                    .map { it.email }
+                val res = integrationClient.createMeetSession(
+                    webhookUrl = webhook,
+                    sessionId = session.id, // idempotent requestId prevents duplicate conferences
+                    title = session.title,
+                    courseName = session.courseName,
+                    topic = session.topic,
+                    startIso = parsed.startIso,
+                    endIso = parsed.endIso,
+                    timeZone = session.timeZone,
+                    attendeeEmails = attendeeEmails
+                )
+                academicRepository.updateSessionMeetData(
+                    sessionId = session.id,
+                    meetUrl = res.meetUrl,
+                    calendarEventId = res.calendarEventId,
+                    meetStatus = res.conferenceStatus,
+                    meetError = res.error
+                )
+                if (res.ok) showToast("Google Meet link generated!") else showError(res.error ?: "Meet generation failed.")
+            } finally {
+                _state.update { it.copy(isBusy = false) }
+            }
+        }
+    }
+
+    fun updateSessionStatus(session: ClassSession, newStatus: String) {
+        val role = (_state.value.accountState as? UiState.Success)?.data?.roleEnum ?: return
+        viewModelScope.launch {
+            _state.update { it.copy(isBusy = true) }
+            try {
+                val res = academicRepository.updateSessionStatus(session, newStatus, role)
+                if (res.isSuccess && newStatus == "CANCELLED" && !session.calendarEventId.isNullOrBlank()) {
+                    integrationClient.cancelMeetSession(_state.value.settings.appsScriptWebhookUrl, session.calendarEventId)
+                }
+                res.onSuccess { showToast("Session updated to ${newStatus.replace("_", " ")}.") }
+                    .onFailure { showError(it.localizedMessage ?: "Failed to update session") }
+            } finally {
+                _state.update { it.copy(isBusy = false) }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------
+    // Homework, Attendance & Session Notes
+    // ---------------------------------------------------------
+    fun assignHomework(
+        title: String,
+        instructions: String,
+        courseId: String,
+        courseName: String,
+        teacherId: String,
+        teacherName: String,
+        studentId: String,
+        studentName: String,
+        dueDate: String,
+        maxMarks: Long,
+        attachmentName: String?
+    ) {
+        val role = (_state.value.accountState as? UiState.Success)?.data?.roleEnum ?: return
+        val dueMs = parseDateToMillis(dueDate) ?: (System.currentTimeMillis() + 86400000L * 3)
+        runMutation("Homework assigned to $studentName.") {
+            academicRepository.createHomework(
+                title = title,
+                instructions = instructions,
+                courseId = courseId,
+                courseName = courseName,
+                teacherId = teacherId,
+                teacherName = teacherName,
+                studentId = studentId,
+                studentName = studentName,
+                dueDate = dueDate,
+                dueEpochMillis = dueMs,
+                maxMarks = maxMarks,
+                attachmentName = attachmentName,
+                attachmentDriveId = null,
+                actorRole = role
+            ).map { Unit }
+        }
+    }
+
+    fun submitHomeworkWithFile(
+        homework: Homework,
+        fileName: String,
+        mimeType: String,
+        fileBytes: ByteArray?,
+        notes: String
+    ) {
+        val maxBytes = _state.value.settings.homeworkMaxFileSizeMb * 1024L * 1024L
+        val allowedTypes = setOf(
+            "application/pdf",
+            "image/jpeg",
+            "image/png",
+            "application/msword",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        )
+        if (mimeType.isNotBlank() && mimeType !in allowedTypes) {
+            showError("Unsupported file type ($mimeType). Upload PDF, JPG, PNG, DOC, or DOCX.")
+            return
+        }
+        val sizeBytes = fileBytes?.size?.toLong() ?: 0L
+        if (sizeBytes > maxBytes) {
+            showError("File exceeds maximum allowed size (${_state.value.settings.homeworkMaxFileSizeMb} MB).")
+            return
+        }
+
+        viewModelScope.launch {
+            _state.update { it.copy(isBusy = true) }
+            try {
+                var driveFileId: String? = null
+                val webhook = _state.value.settings.appsScriptWebhookUrl
+                if (fileBytes != null && integrationClient.isValidAppsScriptUrl(webhook)) {
+                    val b64 = Base64.encodeToString(fileBytes, Base64.NO_WRAP)
+                    val uploadRes = integrationClient.uploadHomeworkFile(webhook, fileName, mimeType, b64)
+                    if (uploadRes.ok) {
+                        driveFileId = uploadRes.driveFileId
+                    } else {
+                        Log.w(TAG, "Drive upload note: ${uploadRes.error}")
+                    }
+                }
+                academicRepository.submitHomework(
+                    homework = homework,
+                    fileName = fileName,
+                    fileType = mimeType.ifBlank { "application/octet-stream" },
+                    fileSizeBytes = sizeBytes,
+                    driveFileId = driveFileId,
+                    submissionNotes = notes
+                ).onSuccess {
+                    showToast(
+                        if (driveFileId != null) "Homework submitted and stored privately in Google Drive."
+                        else "Homework submission recorded (connect Google Drive in Admin Settings for file sync)."
+                    )
+                }.onFailure { showError(it.localizedMessage ?: "Submission failed") }
+            } finally {
+                _state.update { it.copy(isBusy = false) }
+            }
+        }
+    }
+
+    fun reviewHomework(homework: Homework, newStatus: String, marks: Long?, feedback: String) {
+        val role = (_state.value.accountState as? UiState.Success)?.data?.roleEnum ?: return
+        runMutation("Homework review saved.") {
+            academicRepository.reviewHomework(homework, newStatus, marks, feedback, role)
+        }
+    }
+
+    fun recordAttendance(session: ClassSession, status: String, remarks: String?) {
+        val role = (_state.value.accountState as? UiState.Success)?.data?.roleEnum ?: return
+        runMutation("Attendance marked as $status.") {
+            academicRepository.recordAttendance(session, status, remarks, role)
+        }
+    }
+
+    fun saveSessionNote(
+        session: ClassSession,
+        topicCovered: String,
+        conceptsExplained: String,
+        understanding: String,
+        areasForImprovement: String,
+        nextObjectives: String,
+        homeworkRecs: String
+    ) {
+        val role = (_state.value.accountState as? UiState.Success)?.data?.roleEnum ?: return
+        runMutation("Session notes saved.") {
+            academicRepository.saveSessionNote(
+                session = session,
+                topicCovered = topicCovered,
+                conceptsExplained = conceptsExplained,
+                studentUnderstanding = understanding,
+                areasForImprovement = areasForImprovement,
+                nextSessionObjectives = nextObjectives,
+                homeworkRecommendations = homeworkRecs,
+                actorRole = role
+            )
+        }
+    }
+
+    // ---------------------------------------------------------
+    // Notifications, Announcements & Settings + Real Health Check
+    // ---------------------------------------------------------
+    fun markNotificationRead(notificationId: String) {
+        viewModelScope.launch { repository.markNotificationRead(notificationId) }
+    }
+
+    fun publishAnnouncement(
+        title: String,
+        body: String,
+        audience: String,
+        course: Course?
+    ) {
+        val author = (_state.value.accountState as? UiState.Success)?.data?.fullName ?: "Octave Administrator"
+        val users = _state.value.users
+        val targetUids = when (audience) {
+            "TEACHERS" -> users.filter { it.role == "TEACHER" && it.status == "ACTIVE" }.map { it.uid }
+            "STUDENTS" -> users.filter { it.role == "STUDENT" && it.status == "ACTIVE" }.map { it.uid }
+            "COURSE" -> course?.let { (it.assignedTeacherIds + it.enrolledStudentIds).distinct() } ?: emptyList()
+            else -> emptyList()
+        }
+        runMutation("Announcement published to $audience.") {
+            repository.publishAnnouncement(
+                title = title,
+                body = body,
+                audience = audience,
+                courseId = course?.id,
+                courseName = course?.name,
+                authorName = author,
+                targetUids = targetUids
+            ).map { Unit }
+        }
+    }
+
+    fun markAnnouncementRead(announcementId: String) {
+        viewModelScope.launch { repository.markAnnouncementRead(announcementId) }
+    }
+
+    fun saveSettingsAndTestIntegrations(updated: ApplicationSettings, testConnection: Boolean) {
+        viewModelScope.launch {
+            _state.update { it.copy(isBusy = true, errorBanner = null) }
+            try {
+                var toSave = updated
+                if (testConnection) {
+                    val check = integrationClient.healthCheck(updated.appsScriptWebhookUrl)
+                    toSave = if (check.ok) {
+                        updated.copy(
+                            emailIntegrationStatus = "CONNECTED",
+                            calendarIntegrationStatus = if (check.calendarEnabled) "CONNECTED" else "NOT_CONFIGURED",
+                            driveIntegrationStatus = if (check.driveEnabled) "CONNECTED" else "NOT_CONFIGURED",
+                            lastIntegrationError = null
+                        )
+                    } else {
+                        updated.copy(
+                            emailIntegrationStatus = if (updated.appsScriptWebhookUrl.isNullOrBlank()) "NOT_CONFIGURED" else "ERROR",
+                            calendarIntegrationStatus = if (updated.appsScriptWebhookUrl.isNullOrBlank()) "NOT_CONFIGURED" else "ERROR",
+                            driveIntegrationStatus = if (updated.appsScriptWebhookUrl.isNullOrBlank()) "NOT_CONFIGURED" else "ERROR",
+                            lastIntegrationError = check.error
+                        )
+                    }
+                    if (!check.ok) {
+                        showError(check.error ?: "Integration health check failed.")
+                    } else {
+                        showToast("Connected! Sender: ${check.senderEmail ?: "Apps Script"}, Email quota left: ${check.remainingEmailQuota}")
+                    }
+                }
+                repository.updateSettings(toSave).onSuccess {
+                    if (!testConnection) showToast("Application settings saved.")
+                }.onFailure {
+                    showError(it.localizedMessage ?: "Failed to save settings")
+                }
+            } finally {
+                _state.update { it.copy(isBusy = false) }
+            }
+        }
+    }
+
+    private fun runMutation(successMessage: String, block: suspend () -> Result<Unit>) {
+        viewModelScope.launch {
+            _state.update { it.copy(isBusy = true, errorBanner = null) }
+            try {
+                block()
+                    .onSuccess { showToast(successMessage) }
+                    .onFailure { showError(it.localizedMessage ?: "Operation failed") }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                _state.update { it.copy(isBusy = false) }
+            }
+        }
+    }
+
+    private data class ParsedInterval(
+        val startMs: Long,
+        val endMs: Long,
+        val startIso: String,
+        val endIso: String
+    )
+
+    private fun parseSessionInterval(
+        dateStr: String,
+        startStr: String,
+        endStr: String,
+        timeZoneId: String
+    ): ParsedInterval? {
+        return try {
+            val tz = TimeZone.getTimeZone(timeZoneId.ifBlank { DEFAULT_TIMEZONE })
+            val parser = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).apply {
+                timeZone = tz
+                isLenient = false
+            }
+            val startDate = parser.parse("$dateStr $startStr") ?: return null
+            val endDate = parser.parse("$dateStr $endStr") ?: return null
+            if (endDate.time <= startDate.time) return null
+
+            val isoFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US).apply {
+                timeZone = tz
+            }
+            ParsedInterval(
+                startMs = startDate.time,
+                endMs = endDate.time,
+                startIso = isoFormat.format(startDate),
+                endIso = isoFormat.format(endDate)
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun parseDateToMillis(dateStr: String): Long? = try {
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone(DEFAULT_TIMEZONE)
+            isLenient = false
+        }.parse(dateStr)?.time
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun checkAvailabilityWindow(
+        availability: TeacherAvailability,
+        sessionDate: String,
+        startTime: String,
+        endTime: String
+    ): String? {
+        val millis = parseDateToMillis(sessionDate) ?: return null
+        val cal = Calendar.getInstance(TimeZone.getTimeZone(availability.timeZone.ifBlank { DEFAULT_TIMEZONE }))
+        cal.time = Date(millis)
+        val (dayLabel, slot) = when (cal.get(Calendar.DAY_OF_WEEK)) {
+            Calendar.MONDAY -> "Monday" to availability.monday
+            Calendar.TUESDAY -> "Tuesday" to availability.tuesday
+            Calendar.WEDNESDAY -> "Wednesday" to availability.wednesday
+            Calendar.THURSDAY -> "Thursday" to availability.thursday
+            Calendar.FRIDAY -> "Friday" to availability.friday
+            Calendar.SATURDAY -> "Saturday" to availability.saturday
+            else -> "Sunday" to availability.sunday
+        }
+        val trimmed = slot.trim()
+        if (trimmed.equals("Unavailable", ignoreCase = true) || trimmed.isBlank()) {
+            return "${availability.teacherName} is unavailable on $dayLabel."
+        }
+        val parts = trimmed.split("-").map { it.trim() }
+        if (parts.size == 2 && parts[0].length == 5 && parts[1].length == 5) {
+            if (startTime < parts[0] || endTime > parts[1]) {
+                return "Outside ${availability.teacherName}'s $dayLabel availability ($trimmed)."
+            }
+        }
+        return null
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        clearRoleListeners()
+        cooldownJob?.cancel()
+        try {
+            connectivityManager?.unregisterNetworkCallback(networkCallback)
+        } catch (_: Exception) { }
+    }
+
+    private companion object {
+        const val TAG = "OctaveVM"
+    }
+}
