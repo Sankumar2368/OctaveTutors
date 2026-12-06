@@ -24,7 +24,7 @@
     },
     "UserAccount": {
       "title": "UserAccount",
-      "description": "Application user profile for Admin, Teacher, or Student with role and approval status.",
+      "description": "Application user profile for Admin, Teacher, or Student with role, approval status, ratings, feature flags, and presence.",
       "type": "object",
       "properties": {
         "uid": { "type": "string" },
@@ -37,12 +37,46 @@
         "courseInterest": { "type": "string" },
         "subjectExpertise": { "type": "string" },
         "bio": { "type": "string" },
+        "phoneNumber": { "type": "string" },
+        "address": { "type": "string" },
+        "city": { "type": "string" },
+        "sharePhoneWithStudents": { "type": "boolean" },
+        "photoBase64": { "type": "string" },
+        "pairedUids": { "type": "array" },
         "canScheduleSessions": { "type": "boolean" },
+        "canEditStudentProfiles": { "type": "boolean" },
+        "canUseChat": { "type": "boolean" },
+        "canUploadHomework": { "type": "boolean" },
+        "canRequestSessions": { "type": "boolean" },
+        "ratingTotalScore": { "type": "integer" },
+        "ratingCount": { "type": "integer" },
+        "adminRatingOverrideTenths": { "type": "integer" },
+        "onlineStatus": { "type": "boolean" },
+        "lastActiveEpochMillis": { "type": "integer" },
         "preferredTimeZone": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Clients write FieldValue.serverTimestamp()" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Clients write FieldValue.serverTimestamp()" }
       },
       "required": ["uid", "email", "fullName", "role", "status", "emailOtpVerified", "canScheduleSessions", "preferredTimeZone", "createdAt", "updatedAt"]
+    },
+    "DeletedAccountRecord": {
+      "title": "DeletedAccountRecord",
+      "description": "Archived record of an account completely deleted from the active database by Admin so Admin can inspect past deleted account details while allowing the user to re-register.",
+      "type": "object",
+      "properties": {
+        "originalUid": { "type": "string" },
+        "email": { "type": "string", "format": "email" },
+        "fullName": { "type": "string" },
+        "role": { "type": "string", "enum": ["TEACHER", "STUDENT"] },
+        "phoneNumber": { "type": "string" },
+        "city": { "type": "string" },
+        "address": { "type": "string" },
+        "subjectExpertiseOrCourse": { "type": "string" },
+        "deletedByUid": { "type": "string" },
+        "reason": { "type": "string" },
+        "deletedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["originalUid", "email", "fullName", "role", "deletedByUid", "reason", "deletedAt"]
     },
     "StudentHourBalance": {
       "title": "StudentHourBalance",
@@ -136,7 +170,7 @@
     },
     "ClassSession": {
       "title": "ClassSession",
-      "description": "Scheduled or student-requested online class session with dual approval and Google Meet metadata.",
+      "description": "Scheduled or student-requested online class session with approvals, out-of-availability confirmation, remarks, and post-class smiley feedback.",
       "type": "object",
       "properties": {
         "title": { "type": "string" },
@@ -157,9 +191,19 @@
         "calendarEventId": { "type": "string" },
         "meetStatus": { "type": "string", "enum": ["NOT_CONFIGURED", "PENDING", "READY", "FAILED"] },
         "meetError": { "type": "string" },
-        "status": { "type": "string", "enum": ["SCHEDULED", "COMPLETED", "CANCELLED", "RESCHEDULED", "STUDENT_ABSENT", "TEACHER_ABSENT", "PENDING_CONFIRMATION"] },
+        "status": { "type": "string", "enum": ["SCHEDULED", "COMPLETED", "CANCELLED", "RESCHEDULED", "SUSPENDED", "STUDENT_ABSENT", "TEACHER_ABSENT", "PENDING_CONFIRMATION"] },
         "teacherApproved": { "type": "boolean" },
         "adminApproved": { "type": "boolean" },
+        "studentApproved": { "type": "boolean" },
+        "isOutOfAvailability": { "type": "boolean" },
+        "statusRemarks": { "type": "string" },
+        "recurrenceGroupId": { "type": "string" },
+        "studentFeedbackMood": { "type": "string", "enum": ["SAD", "NORMAL", "HAPPY"] },
+        "studentFeedbackScore": { "type": "integer" },
+        "studentFeedbackComment": { "type": "string" },
+        "teacherFeedbackMood": { "type": "string", "enum": ["SAD", "NORMAL", "HAPPY"] },
+        "teacherFeedbackScore": { "type": "integer" },
+        "teacherFeedbackComment": { "type": "string" },
         "createdByUid": { "type": "string" },
         "createdByRole": { "type": "string", "enum": ["ADMIN", "TEACHER", "STUDENT"] },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -375,7 +419,11 @@
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserAccount" },
-      "description": "User profiles with role and approval status."
+      "description": "User profiles with role, approval status, ratings, feature flags, and presence."
+    },
+    "/deleted_accounts/{archiveId}": {
+      "schema": { "$ref": "#/entities/DeletedAccountRecord" },
+      "description": "Admin archive of deleted accounts that have been completely removed from /users and /email_registry."
     },
     "/student_hour_balances/{studentId}": {
       "schema": { "$ref": "#/entities/StudentHourBalance" },

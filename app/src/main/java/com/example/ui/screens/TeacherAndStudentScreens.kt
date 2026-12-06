@@ -4,20 +4,27 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.FactCheck
 import androidx.compose.material.icons.outlined.Grading
 import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Videocam
@@ -26,6 +33,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -35,6 +43,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.model.DEFAULT_TIMEZONE
 import com.example.data.model.UserAccount
@@ -50,16 +60,20 @@ import com.example.ui.components.OctaveSearchBar
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.components.StudentHoursSummaryStrip
+import com.example.ui.components.UserAvatar
+import com.example.ui.components.UserProfileModalDialog
 import com.example.ui.components.VerifiedRoleBadge
 import com.example.ui.components.VerticalBarChartCard
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.OctaveAmber
+import com.example.ui.theme.OctaveAmberBg
 import com.example.ui.theme.OctaveEmerald
 import com.example.ui.theme.OctaveNavy800
 import com.example.ui.theme.OctaveRose
 import com.example.ui.theme.OctaveSky
 import com.example.ui.theme.OctaveViolet600
 import com.example.ui.viewmodel.OctaveDashboardState
+import com.example.ui.viewmodel.OctaveViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -71,14 +85,14 @@ fun TeacherDashboardScreen(
     state: OctaveDashboardState,
     onNavigate: (tab: String, filter: String?) -> Unit
 ) {
-    val todayStr = remember {
+    val todayStr = remember(account.preferredTimeZone) {
         SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone(DEFAULT_TIMEZONE)
+            timeZone = TimeZone.getTimeZone(account.preferredTimeZone.ifBlank { DEFAULT_TIMEZONE })
         }.format(Date())
     }
     val assignedStudentsCount = state.assignments.filter { it.status == "ACTIVE" }.map { it.studentId }.distinct().size
     val todaySessions = state.sessions.filter { it.sessionDate == todayStr && it.status != "CANCELLED" }
-    val upcomingCount = state.sessions.count { it.sessionDate >= todayStr && it.status == "SCHEDULED" }
+    val upcomingCount = state.sessions.count { it.sessionDate >= todayStr && it.status in listOf("SCHEDULED", "RESCHEDULED") }
     val completedCount = state.sessions.count { it.status == "COMPLETED" }
     val pendingRequests = state.sessions.count { it.status == "PENDING_CONFIRMATION" && !it.teacherApproved }
     val pendingReviews = state.homework.count { it.status == "SUBMITTED" || it.status == "UNDER_REVIEW" }
@@ -87,14 +101,47 @@ fun TeacherDashboardScreen(
     } else 0
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            UserAvatar(
+                fullName = account.fullName,
+                photoBase64 = account.photoBase64,
+                size = 54.dp
+            )
             Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Text("Welcome, ${account.fullName}", style = MaterialTheme.typography.headlineSmall)
                     VerifiedRoleBadge(role = UserRole.TEACHER, status = account.status)
                 }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // Requirement 13: Rating out of 5 visible on Teacher account
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = OctaveAmberBg
+                    ) {
+                        Text(
+                            text = "${account.formattedRatingOutOf5} (${account.ratingCount} review(s))",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = OctaveAmber,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                    Text(
+                        text = "TZ: ${account.preferredTimeZone}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Text(
-                    "Verified Teacher Portal • Scheduling ${if (account.canScheduleSessions && state.settings.teacherSchedulingEnabled) "Enabled" else "Admin-Managed"}",
+                    "Verified Teacher Portal • Scheduling ${if (account.canScheduleSessions && state.settings.teacherSchedulingEnabled) "Enabled (Admin Approval)" else "Admin-Managed"}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -146,9 +193,9 @@ fun TeacherDashboardScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Session Requests Awaiting Your Approval", style = MaterialTheme.typography.titleMedium)
+                        Text("Session Requests Awaiting Your Confirmation", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "$pendingRequests student session request(s) need your review.",
+                            "$pendingRequests session request(s) or out-of-availability overrides need your review.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -173,7 +220,7 @@ fun TeacherDashboardScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(s.title, style = MaterialTheme.typography.titleSmall)
                             Text(
-                                "${s.startTime}–${s.endTime} • ${s.studentName} (${s.courseName})",
+                                "${s.startTime}–${s.endTime} (${s.timeZone}) • ${s.studentName} (${s.courseName})",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -206,12 +253,21 @@ fun TeacherDashboardScreen(
     }
 }
 
+/**
+ * Requirement 14: Teachers can view paired Student profiles, and if Admin granted `canEditStudentProfiles`,
+ * the Teacher can also edit their paired Student's profile.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TeacherMyStudentsScreen(
+    account: UserAccount,
     state: OctaveDashboardState,
+    viewModel: OctaveViewModel,
     onOpenChat: () -> Unit
 ) {
     var search by remember { mutableStateOf("") }
+    var selectedStudentProfile by remember { mutableStateOf<UserAccount?>(null) }
+
     val filtered = state.assignments.filter { asg ->
         val q = search.trim().lowercase()
         q.isBlank() || asg.studentName.lowercase().contains(q) || asg.courseName.lowercase().contains(q)
@@ -220,19 +276,21 @@ fun TeacherMyStudentsScreen(
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SectionHeader(
             title = "My Assigned Students",
-            subtitle = "View paired students, their credited/remaining hours, and progress"
+            subtitle = "View student profiles, time zones, availability & credited hours" +
+                if (account.canEditStudentProfiles) " • Profile Editing Permitted by Admin" else ""
         )
         OctaveSearchBar(query = search, onQueryChange = { search = it }, placeholder = "Search assigned students or courses...")
         if (filtered.isEmpty()) {
             EmptyStateCard(
                 icon = Icons.Outlined.School,
                 title = "No students assigned yet",
-                description = "Once the administrator pairs students with you, their credited hours, schedule, chat, and homework will appear here."
+                description = "Once the administrator pairs students with you, their profile, credited hours, schedule, chat, and homework will appear here."
             )
         } else {
             filtered.forEach { asg ->
+                val studentUser = state.users.firstOrNull { it.uid == asg.studentId }
                 val stuSessions = state.sessions.filter { it.studentId == asg.studentId && it.courseId == asg.courseId }
-                val upcoming = stuSessions.count { it.status == "SCHEDULED" }
+                val upcoming = stuSessions.count { it.status in listOf("SCHEDULED", "RESCHEDULED") }
                 val completed = stuSessions.count { it.status == "COMPLETED" }
                 val stuAtt = state.attendance.filter { it.studentId == asg.studentId && it.courseId == asg.courseId }
                 val attPct = if (stuAtt.isNotEmpty()) {
@@ -249,12 +307,31 @@ fun TeacherMyStudentsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.Top
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(asg.studentName, style = MaterialTheme.typography.titleMedium)
-                                VerifiedRoleBadge(role = UserRole.STUDENT)
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            UserAvatar(
+                                fullName = asg.studentName,
+                                photoBase64 = studentUser?.photoBase64,
+                                size = 44.dp
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(asg.studentName, style = MaterialTheme.typography.titleMedium)
+                                    VerifiedRoleBadge(role = UserRole.STUDENT)
+                                }
+                                Text(asg.courseName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                if (studentUser != null) {
+                                    Text(
+                                        text = "TZ: ${studentUser.preferredTimeZone}" +
+                                            if (!studentUser.city.isNullOrBlank()) " • ${studentUser.city}" else "",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                        color = OctaveSky
+                                    )
+                                }
                             }
-                            Text(asg.courseName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         StatusPill(text = asg.status)
                     }
@@ -263,7 +340,7 @@ fun TeacherMyStudentsScreen(
                     if (stuAvail != null) {
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "Student Avail: Mon–Fri ${stuAvail.monday} • Sat ${stuAvail.saturday} • Sun ${stuAvail.sunday}",
+                            "Student Avail (${stuAvail.timeZone}): Mon–Fri ${stuAvail.monday} • Sat ${stuAvail.saturday} • Sun ${stuAvail.sunday}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -280,18 +357,58 @@ fun TeacherMyStudentsScreen(
                             Text("Att: $attPct%", style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily), color = OctaveEmerald)
                             Text("HW: $hwDone/${stuHw.size}", style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily), color = OctaveViolet600)
                         }
-                        OutlinedButton(onClick = onOpenChat, shape = RoundedCornerShape(10.dp)) {
-                            Icon(Icons.AutoMirrored.Outlined.Chat, contentDescription = "Chat", modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Chat")
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (studentUser != null) {
+                                OutlinedButton(
+                                    onClick = { selectedStudentProfile = studentUser },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.testTag("view_student_profile_${studentUser.uid}")
+                                ) {
+                                    Icon(Icons.Outlined.Person, contentDescription = "Student Profile", modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (account.canEditStudentProfiles) "Profile / Edit" else "View Profile")
+                                }
+                            }
+                            OutlinedButton(onClick = onOpenChat, shape = RoundedCornerShape(10.dp)) {
+                                Icon(Icons.AutoMirrored.Outlined.Chat, contentDescription = "Chat", modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Chat")
+                            }
                         }
                     }
                 }
             }
         }
     }
+
+    selectedStudentProfile?.let { stu ->
+        UserProfileModalDialog(
+            targetUser = stu,
+            viewerRole = UserRole.TEACHER,
+            canEdit = account.canEditStudentProfiles,
+            onDismiss = { selectedStudentProfile = null },
+            onSaveEdits = if (account.canEditStudentProfiles) {
+                { fullName, parentEmail, courseInterest, subjectExpertise, bio, phoneNumber, address, city, sharePhone, preferredTz ->
+                    viewModel.adminOrTeacherUpdateUserProfile(
+                        targetUid = stu.uid,
+                        fullName = fullName,
+                        parentEmail = parentEmail,
+                        courseInterest = courseInterest,
+                        subjectExpertise = subjectExpertise,
+                        bio = bio,
+                        phoneNumber = phoneNumber,
+                        address = address,
+                        city = city,
+                        sharePhoneWithStudents = sharePhone,
+                        preferredTimeZone = preferredTz
+                    )
+                }
+            } else null
+        )
+    }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StudentDashboardScreen(
     account: UserAccount,
@@ -299,14 +416,17 @@ fun StudentDashboardScreen(
     onNavigate: (tab: String, filter: String?) -> Unit
 ) {
     val context = LocalContext.current
-    val todayStr = remember {
+    var viewingTeacherProfile by remember { mutableStateOf<UserAccount?>(null) }
+
+    val todayStr = remember(account.preferredTimeZone) {
         SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone(DEFAULT_TIMEZONE)
+            timeZone = TimeZone.getTimeZone(account.preferredTimeZone.ifBlank { DEFAULT_TIMEZONE })
         }.format(Date())
     }
     val upcomingClasses = state.sessions
         .filter { it.sessionDate >= todayStr && it.status in listOf("SCHEDULED", "RESCHEDULED") }
         .sortedBy { it.startEpochMillis }
+    val pendingStudentConfirmations = state.sessions.count { it.status == "PENDING_CONFIRMATION" && !it.studentApproved }
     val completedClasses = state.sessions.count { it.status == "COMPLETED" }
     val attendedCount = state.attendance.count { it.status == "PRESENT" || it.status == "LATE" }
     val pendingHw = state.homework.count { it.status in listOf("ASSIGNED", "PENDING", "REVISION_REQUIRED", "OVERDUE") }
@@ -314,16 +434,49 @@ fun StudentDashboardScreen(
     val myBalance = state.hourBalances.firstOrNull { it.studentId == account.uid }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Column {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Hello, ${account.fullName}", style = MaterialTheme.typography.headlineSmall)
-                VerifiedRoleBadge(role = UserRole.STUDENT, status = account.status)
-            }
-            Text(
-                "Your personal Octave Tutors learning space",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            UserAvatar(
+                fullName = account.fullName,
+                photoBase64 = account.photoBase64,
+                size = 52.dp
             )
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Hello, ${account.fullName}", style = MaterialTheme.typography.headlineSmall)
+                    VerifiedRoleBadge(role = UserRole.STUDENT, status = account.status)
+                }
+                Text(
+                    "Your personal Octave Tutors learning space • TZ: ${account.preferredTimeZone}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        if (pendingStudentConfirmations > 0) {
+            OctaveCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Session Time Confirmation Needed", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "$pendingStudentConfirmations class session(s) scheduled outside regular availability need your confirmation.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Button(
+                        onClick = { onNavigate("classes", "PENDING_APPROVAL") },
+                        shape = RoundedCornerShape(10.dp)
+                    ) { Text("Confirm") }
+                }
+            }
         }
 
         // Enrolled / Utilized / Remaining Hours Card
@@ -334,8 +487,14 @@ fun StudentDashboardScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("My Study Hours Balance", style = MaterialTheme.typography.titleMedium)
-                OutlinedButton(onClick = { onNavigate("classes", "UPCOMING") }, shape = RoundedCornerShape(10.dp)) {
-                    Text("Request Session")
+                if (account.canRequestSessions) {
+                    OutlinedButton(
+                        onClick = { onNavigate("classes", "UPCOMING") },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.testTag("student_request_session_shortcut")
+                    ) {
+                        Text("Request Session")
+                    }
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -407,6 +566,7 @@ fun StudentDashboardScreen(
             }
         }
 
+        // Requirement 16 & 17: Students can view Teacher profile, rating out of 5, city teacher belongs to, email them, call them (if allowed), and request sessions
         if (state.assignments.isNotEmpty()) {
             OctaveCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -419,26 +579,155 @@ fun StudentDashboardScreen(
                         Text("Open Chat")
                     }
                 }
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(10.dp))
                 state.assignments.forEach { asg ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    val teacherProfile = state.users.firstOrNull { it.uid == asg.teacherId }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(asg.courseName, style = MaterialTheme.typography.titleSmall)
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("Tutor: ${asg.teacherName}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                VerifiedRoleBadge(role = UserRole.TEACHER)
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    UserAvatar(
+                                        fullName = asg.teacherName,
+                                        photoBase64 = teacherProfile?.photoBase64,
+                                        size = 44.dp
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(asg.courseName, style = MaterialTheme.typography.titleSmall)
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text(
+                                                "Tutor: ${asg.teacherName}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            VerifiedRoleBadge(role = UserRole.TEACHER)
+                                        }
+                                        if (teacherProfile != null) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    color = OctaveAmberBg
+                                                ) {
+                                                    Text(
+                                                        text = teacherProfile.formattedRatingOutOf5,
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                        color = OctaveAmber,
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                                if (!teacherProfile.city.isNullOrBlank()) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        Icon(
+                                                            Icons.Outlined.LocationOn,
+                                                            contentDescription = "City",
+                                                            tint = OctaveSky,
+                                                            modifier = Modifier.size(14.dp)
+                                                        )
+                                                        Text(
+                                                            text = teacherProfile.city,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                StatusPill(text = asg.status)
+                            }
+
+                            Spacer(Modifier.height(8.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (teacherProfile != null) {
+                                    OutlinedButton(
+                                        onClick = { viewingTeacherProfile = teacherProfile },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.testTag("view_teacher_profile_${teacherProfile.uid}")
+                                    ) {
+                                        Icon(Icons.Outlined.Person, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Teacher Profile")
+                                    }
+                                    if (teacherProfile.email.isNotBlank()) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                runCatching {
+                                                    val intent = Intent(Intent.ACTION_SENDTO).apply {
+                                                        data = Uri.parse("mailto:${teacherProfile.email}")
+                                                        putExtra(Intent.EXTRA_SUBJECT, "Octave Tutors — ${asg.courseName}")
+                                                    }
+                                                    context.startActivity(intent)
+                                                }
+                                            },
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.testTag("email_teacher_${teacherProfile.uid}")
+                                        ) {
+                                            Icon(Icons.Outlined.Email, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Email")
+                                        }
+                                    }
+                                    if (teacherProfile.sharePhoneWithStudents && !teacherProfile.phoneNumber.isNullOrBlank()) {
+                                        Button(
+                                            onClick = {
+                                                runCatching {
+                                                    val intent = Intent(Intent.ACTION_DIAL).apply {
+                                                        data = Uri.parse("tel:${teacherProfile.phoneNumber}")
+                                                    }
+                                                    context.startActivity(intent)
+                                                }
+                                            },
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.testTag("call_teacher_${teacherProfile.uid}")
+                                        ) {
+                                            Icon(Icons.Outlined.Call, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Call")
+                                        }
+                                    }
+                                }
+                                if (account.canRequestSessions) {
+                                    OutlinedButton(
+                                        onClick = { onNavigate("classes", "UPCOMING") },
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Text("Request Session")
+                                    }
+                                }
                             }
                         }
-                        StatusPill(text = asg.status)
                     }
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(8.dp))
                 }
             }
         }
+    }
+
+    viewingTeacherProfile?.let { teacher ->
+        UserProfileModalDialog(
+            targetUser = teacher,
+            viewerRole = UserRole.STUDENT,
+            canEdit = false,
+            onDismiss = { viewingTeacherProfile = null }
+        )
     }
 }
 

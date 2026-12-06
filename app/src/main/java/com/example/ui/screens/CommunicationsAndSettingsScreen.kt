@@ -1,11 +1,15 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -14,13 +18,17 @@ import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -31,7 +39,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AUTHORIZED_ADMIN_EMAIL
 import com.example.data.model.Course
@@ -39,6 +49,8 @@ import com.example.data.model.DEFAULT_TIMEZONE
 import com.example.data.model.UserAccount
 import com.example.data.model.UserAvailability
 import com.example.data.model.UserRole
+import com.example.data.model.allSupportedTimeZones
+import com.example.data.model.detectDeviceTimeZone
 import com.example.ui.components.BarDatum
 import com.example.ui.components.ChartPalette
 import com.example.ui.components.DonutBreakdownCard
@@ -52,10 +64,13 @@ import com.example.ui.components.SectionHeader
 import com.example.ui.components.SelectorDropdown
 import com.example.ui.components.StatusPill
 import com.example.ui.components.StudentHoursSummaryStrip
+import com.example.ui.components.UserAvatar
 import com.example.ui.components.VerifiedRoleBadge
 import com.example.ui.components.VerticalBarChartCard
+import com.example.ui.components.encodeImageUriToCompactBase64
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.OctaveAmber
+import com.example.ui.theme.OctaveAmberBg
 import com.example.ui.theme.OctaveEmerald
 import com.example.ui.theme.OctaveRose
 import com.example.ui.theme.OctaveSky
@@ -73,13 +88,13 @@ fun NotificationsScreen(
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SectionHeader(
             title = "Notification Center",
-            subtitle = "$unreadCount unread • Octave Tutors alerts & email logs"
+            subtitle = "$unreadCount unread • Octave Tutors push alerts & email logs"
         )
         if (state.notifications.isEmpty()) {
             EmptyStateCard(
                 icon = Icons.Outlined.Notifications,
                 title = "You're all caught up",
-                description = "Class schedules, approvals, homework updates, and announcements appear here."
+                description = "Class schedules, approvals, homework updates, smiley feedback, and announcements appear here and trigger device push notifications."
             )
         } else {
             state.notifications.forEach { n ->
@@ -256,7 +271,7 @@ fun ReportsAnalyticsScreen(
             onSelect = { dateRange = it }
         )
 
-        val statusBars = listOf("SCHEDULED", "COMPLETED", "CANCELLED", "RESCHEDULED").mapIndexed { idx, st ->
+        val statusBars = listOf("SCHEDULED", "COMPLETED", "CANCELLED", "RESCHEDULED", "SUSPENDED").mapIndexed { idx, st ->
             BarDatum(st.take(5), filteredSessions.count { it.status == st }.toFloat(), ChartPalette[idx % ChartPalette.size])
         }
         VerticalBarChartCard(
@@ -336,7 +351,7 @@ fun AuditLogsScreen(
             EmptyStateCard(
                 icon = Icons.Outlined.History,
                 title = "No audit entries yet",
-                description = "Approvals, assignments, scheduling, homework reviews, and settings updates are recorded automatically."
+                description = "Approvals, assignments, scheduling, homework reviews, role conversions, and settings updates are recorded automatically."
             )
         } else {
             filtered.take(100).forEach { log ->
@@ -380,6 +395,8 @@ fun AdminSettingsScreen(
     var calendarId by remember(s) { mutableStateOf(s.googleCalendarId.orEmpty()) }
     var driveFolderId by remember(s) { mutableStateOf(s.googleDriveFolderId.orEmpty()) }
     var showGuide by remember { mutableStateOf(false) }
+
+    val timeZones = remember(timeZone) { allSupportedTimeZones(listOf(timeZone)) }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         SectionHeader(
@@ -510,12 +527,12 @@ fun AdminSettingsScreen(
                 )
             }
             Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = timeZone,
-                onValueChange = { timeZone = it },
-                label = { Text("Default Time Zone") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+            SelectorDropdown(
+                label = "Default Academy Time Zone",
+                selectedLabel = timeZone,
+                options = timeZones,
+                optionLabel = { it },
+                onSelect = { timeZone = it }
             )
             Spacer(Modifier.height(12.dp))
             Button(
@@ -569,6 +586,15 @@ private fun SettingsToggleRow(label: String, checked: Boolean, onCheckedChange: 
     }
 }
 
+/**
+ * Requirement 1, 2, 10, 13, 15, 16, 21:
+ * User Profile Screen with:
+ * - Zero-permission Photo Picker for profile photo upload (`PickVisualMedia`)
+ * - Multi-timezone selector + Auto-detect device timezone button
+ * - Optional Phone Number, City, Address, and (for Teachers) `sharePhoneWithStudents` switch
+ * - Teacher's Rating out of 5.0 display (read-only for Teacher; only Admin can edit ratings)
+ * - In-profile Email OTP verification if Admin reset their security verification
+ */
 @Composable
 fun UserProfileScreen(
     account: UserAccount,
@@ -576,14 +602,33 @@ fun UserProfileScreen(
     viewModel: OctaveViewModel,
     onSignOut: () -> Unit
 ) {
+    val context = LocalContext.current
     var fullName by remember(account) { mutableStateOf(account.fullName) }
+    var phoneNumber by remember(account) { mutableStateOf(account.phoneNumber.orEmpty()) }
+    var city by remember(account) { mutableStateOf(account.city.orEmpty()) }
+    var address by remember(account) { mutableStateOf(account.address.orEmpty()) }
+    var sharePhone by remember(account) { mutableStateOf(account.sharePhoneWithStudents) }
+    var photoBase64 by remember(account) { mutableStateOf(account.photoBase64) }
     var parentEmail by remember(account) { mutableStateOf(account.parentEmail.orEmpty()) }
     var courseInterest by remember(account) { mutableStateOf(account.courseInterest.orEmpty()) }
     var expertise by remember(account) { mutableStateOf(account.subjectExpertise.orEmpty()) }
     var bio by remember(account) { mutableStateOf(account.bio.orEmpty()) }
-    var tz by remember(account) { mutableStateOf(account.preferredTimeZone.ifBlank { DEFAULT_TIMEZONE }) }
+    var tz by remember(account) { mutableStateOf(account.preferredTimeZone.ifBlank { detectDeviceTimeZone() }) }
     var showAvailabilityRequest by remember { mutableStateOf(false) }
+    var otpCode by remember { mutableStateOf("") }
 
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            val encoded = encodeImageUriToCompactBase64(context, uri)
+            if (!encoded.isNullOrBlank()) {
+                photoBase64 = encoded
+            }
+        }
+    }
+
+    val timeZones = remember(tz) { allSupportedTimeZones(listOf(tz)) }
     val myAvailability = state.availabilities.firstOrNull { it.userId == account.uid }
     val myBalance = state.hourBalances.firstOrNull { it.studentId == account.uid }
 
@@ -593,6 +638,43 @@ fun UserProfileScreen(
             subtitle = "${account.email} • ${account.role}"
         )
 
+        // If Admin reset OTP verification (Requirement 21), allow immediate re-verification
+        if (!account.emailOtpVerified) {
+            OctaveCard(modifier = Modifier.fillMaxWidth()) {
+                Text("Security Verification Requested", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Your security verification was reset by the Administrator. Verify your 6-digit email OTP code below:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(
+                        onClick = { viewModel.sendRegistrationOtp(account.email) },
+                        enabled = !state.otpState.sending && state.otpState.cooldownSeconds == 0,
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(if (state.otpState.sending) "Sending..." else "Send 6-Digit OTP")
+                    }
+                    OutlinedTextField(
+                        value = otpCode,
+                        onValueChange = { if (it.length <= 6) otpCode = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("6-Digit OTP") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = { viewModel.verifyRegistrationOtp(otpCode, account.email) },
+                        enabled = otpCode.length == 6 && !state.otpState.verifying,
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("Verify")
+                    }
+                }
+            }
+        }
+
         OctaveCard(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -601,32 +683,179 @@ fun UserProfileScreen(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Icon(Icons.Outlined.VerifiedUser, contentDescription = null, tint = OctaveEmerald)
-                    Text("Account Verified", style = MaterialTheme.typography.titleSmall)
-                    VerifiedRoleBadge(role = account.roleEnum, status = account.status)
+                    UserAvatar(
+                        fullName = fullName,
+                        photoBase64 = photoBase64,
+                        size = 64.dp
+                    )
+                    Column {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Outlined.VerifiedUser, contentDescription = null, tint = OctaveEmerald, modifier = Modifier.size(18.dp))
+                            Text("Account Verified", style = MaterialTheme.typography.titleSmall)
+                            VerifiedRoleBadge(role = account.roleEnum, status = account.status)
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        // Requirement 15: Upload Profile Photo button
+                        OutlinedButton(
+                            onClick = {
+                                photoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag("upload_profile_photo_button")
+                        ) {
+                            Icon(Icons.Outlined.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (photoBase64.isNullOrBlank()) "Upload Photo" else "Change Photo")
+                        }
+                    }
                 }
-                StatusPill(text = account.status)
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    StatusPill(text = account.status)
+                    if (account.roleEnum == UserRole.TEACHER) {
+                        // Requirement 13: Rating out of 5 visible on Teacher account (read-only for teacher)
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = OctaveAmberBg
+                        ) {
+                            Text(
+                                text = "${account.formattedRatingOutOf5} (${account.ratingCount})",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = OctaveAmber,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
             }
+
             Spacer(Modifier.height(12.dp))
-            OutlinedTextField(value = fullName, onValueChange = { fullName = it }, label = { Text("Full Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(
+                value = fullName,
+                onValueChange = { fullName = it },
+                label = { Text("Full Name *") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
             Spacer(Modifier.height(8.dp))
-            OutlinedTextField(value = tz, onValueChange = { tz = it }, label = { Text("Preferred Display Time Zone") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            // Requirement 1 & 2: Multi-Time Zone selector + Auto-detect timezone
+            SelectorDropdown(
+                label = "Your Time Zone",
+                selectedLabel = tz,
+                options = timeZones,
+                optionLabel = { it },
+                onSelect = { tz = it }
+            )
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(
+                onClick = { tz = detectDeviceTimeZone() },
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.testTag("auto_detect_timezone_button")
+            ) {
+                Icon(Icons.Outlined.Public, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Auto-Detect My Time Zone (${detectDeviceTimeZone()})")
+            }
+
+            // Requirement 10 & 16: Optional Phone Number, City, Address, and Teacher phone sharing permission
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = phoneNumber,
+                onValueChange = { phoneNumber = it },
+                label = { Text("Phone Number (Optional)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = city,
+                onValueChange = { city = it },
+                label = { Text("City (Optional — visible to paired students)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = address,
+                onValueChange = { address = it },
+                label = { Text("Address (Optional)") },
+                modifier = Modifier.fillMaxWidth()
+            )
+
             if (account.roleEnum == UserRole.STUDENT) {
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(value = parentEmail, onValueChange = { parentEmail = it }, label = { Text("Parent / Guardian Email") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    value = parentEmail,
+                    onValueChange = { parentEmail = it },
+                    label = { Text("Parent / Guardian Email") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(value = courseInterest, onValueChange = { courseInterest = it }, label = { Text("Course Interest") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    value = courseInterest,
+                    onValueChange = { courseInterest = it },
+                    label = { Text("Course Interest") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
             } else if (account.roleEnum == UserRole.TEACHER) {
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(value = expertise, onValueChange = { expertise = it }, label = { Text("Subject Expertise") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    value = expertise,
+                    onValueChange = { expertise = it },
+                    label = { Text("Subject Expertise") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(value = bio, onValueChange = { bio = it }, label = { Text("Professional Bio") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    value = bio,
+                    onValueChange = { bio = it },
+                    label = { Text("Professional Bio") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Checkbox(
+                        checked = sharePhone,
+                        onCheckedChange = { sharePhone = it }
+                    )
+                    Text(
+                        text = "Allow paired students to see my phone number and call me",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
             }
+
             Spacer(Modifier.height(12.dp))
             Button(
-                onClick = { viewModel.updateProfile(fullName, parentEmail, courseInterest, expertise, bio, tz) },
+                onClick = {
+                    viewModel.updateProfile(
+                        fullName = fullName,
+                        parentEmail = parentEmail,
+                        courseInterest = courseInterest,
+                        subjectExpertise = expertise,
+                        bio = bio,
+                        preferredTimeZone = tz,
+                        phoneNumber = phoneNumber,
+                        address = address,
+                        city = city,
+                        sharePhoneWithStudents = sharePhone,
+                        photoBase64 = photoBase64
+                    )
+                },
                 enabled = fullName.trim().length >= 2,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth().testTag("save_profile_button")
@@ -653,6 +882,7 @@ fun UserProfileScreen(
                 }
                 Spacer(Modifier.height(6.dp))
                 if (myAvailability != null) {
+                    Text("Time Zone: ${myAvailability.timeZone}", style = MaterialTheme.typography.labelSmall, color = OctaveSky)
                     Text("Mon: ${myAvailability.monday} • Tue: ${myAvailability.tuesday}", style = MaterialTheme.typography.bodySmall)
                     Text("Wed: ${myAvailability.wednesday} • Thu: ${myAvailability.thursday}", style = MaterialTheme.typography.bodySmall)
                     Text("Fri: ${myAvailability.friday} • Sat: ${myAvailability.saturday} • Sun: ${myAvailability.sunday}", style = MaterialTheme.typography.bodySmall)
@@ -684,7 +914,7 @@ fun UserProfileScreen(
             userId = account.uid,
             userName = account.fullName,
             userRole = account.role,
-            timeZone = account.preferredTimeZone.ifBlank { DEFAULT_TIMEZONE }
+            timeZone = account.preferredTimeZone.ifBlank { detectDeviceTimeZone() }
         )
         AvailabilityEditorDialog(
             initial = base,

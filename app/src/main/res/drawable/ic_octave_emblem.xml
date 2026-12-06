@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer golden medallion ring -->
+    <path
+        android:fillColor="#1E3A8A"
+        android:pathData="M54,10 A44,44 0 1,1 53.99,10 Z" />
+    <path
+        android:fillColor="#D97706"
+        android:pathData="M54,14 A40,40 0 1,1 53.99,14 Z M54,19 A35,35 0 1,0 54.01,19 Z" />
+    <!-- Academic crest & musical clef motif -->
+    <path
+        android:fillColor="#FBBF24"
+        android:pathData="M54,26 L78,38 L54,50 L30,38 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M38,44 L38,60 C38,67 45,72 54,72 C63,72 70,67 70,60 L70,44 L54,52 Z" />
+    <!-- Eighth note accent -->
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M58,48 L58,74 C58,78.4 54.4,82 50,82 C45.6,82 42,78.4 42,74 C42,69.6 45.6,66 50,66 C51.5,66 52.9,66.4 54,67.2 L54,44 L68,40 L68,47 L58,50 Z" />
+</vector>

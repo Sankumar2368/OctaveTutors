@@ -1,6 +1,11 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -95,17 +100,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.data.model.UserAccount
 import com.example.data.model.UserRole
 import com.example.ui.components.ErrorBanner
 import com.example.ui.components.OctaveLoveFooter
+import com.example.ui.components.OctavePushNotificationHelper
 import com.example.ui.components.OfflineBanner
 import com.example.ui.components.StatusPill
+import com.example.ui.components.UserAvatar
 import com.example.ui.components.VerifiedRoleBadge
 import com.example.ui.theme.OctaveNavy800
 import com.example.ui.viewmodel.OctaveDashboardState
@@ -128,6 +137,7 @@ fun OctavePortalShell(
     viewModel: OctaveViewModel,
     onSignOut: () -> Unit
 ) {
+    val context = LocalContext.current
     val role = account.roleEnum
     val destinations = remember(role) { destinationsForRole(role) }
     var currentTab by rememberSaveable(role.name) { mutableStateOf("dashboard") }
@@ -135,6 +145,30 @@ fun OctavePortalShell(
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+
+    // Requirement 13: Request POST_NOTIFICATIONS on Android 13+ and trigger push notifications on new alerts
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        OctavePushNotificationHelper.onNotificationsUpdated(context, state.notifications)
+    }
+
+    LaunchedEffect(Unit) {
+        OctavePushNotificationHelper.ensureChannel(context)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    LaunchedEffect(state.notifications) {
+        OctavePushNotificationHelper.onNotificationsUpdated(context, state.notifications)
+    }
 
     val navigateTo: (String, String?) -> Unit = { tab, filter ->
         pendingFilter = filter
@@ -240,7 +274,7 @@ fun OctavePortalShell(
                                 Column {
                                     Text(currentDest.label, style = MaterialTheme.typography.titleMedium)
                                     Text(
-                                        "OCTAVE TUTORS • ${role.name}",
+                                        "OCTAVE TUTORS • ${role.name} • ${account.preferredTimeZone}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -361,18 +395,29 @@ private fun SidebarContent(
             }
         }
         Spacer(Modifier.height(8.dp))
-        Text(
-            text = account.fullName,
-            style = MaterialTheme.typography.labelMedium,
-            color = if (darkSurface) Color.White.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurface,
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.padding(horizontal = 8.dp)
-        )
-        Text(
-            text = account.email,
-            style = MaterialTheme.typography.bodySmall,
-            color = if (darkSurface) Color.White.copy(alpha = 0.6f) else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 8.dp)
-        )
+        ) {
+            UserAvatar(
+                fullName = account.fullName,
+                photoBase64 = account.photoBase64,
+                size = 38.dp
+            )
+            Column {
+                Text(
+                    text = account.fullName,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (darkSurface) Color.White.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = account.email,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (darkSurface) Color.White.copy(alpha = 0.6f) else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
         Spacer(Modifier.height(12.dp))
         HorizontalDivider(color = if (darkSurface) Color.White.copy(alpha = 0.14f) else MaterialTheme.colorScheme.outlineVariant)
         Spacer(Modifier.height(8.dp))
@@ -532,7 +577,12 @@ private fun PortalBody(
                     }
                     UserRole.TEACHER -> when (currentTab) {
                         "dashboard" -> TeacherDashboardScreen(account, state, onNavigate = onNavigate)
-                        "my_students" -> TeacherMyStudentsScreen(state, onOpenChat = { onNavigate("chat", null) })
+                        "my_students" -> TeacherMyStudentsScreen(
+                            account = account,
+                            state = state,
+                            viewModel = viewModel,
+                            onOpenChat = { onNavigate("chat", null) }
+                        )
                         "schedule" -> SchedulingAndCalendarScreen(
                             account = account,
                             state = state,

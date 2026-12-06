@@ -8,6 +8,7 @@ import com.example.data.model.AttendanceRecord
 import com.example.data.model.ChatMessage
 import com.example.data.model.ClassSession
 import com.example.data.model.DEFAULT_TIMEZONE
+import com.example.data.model.FeedbackMood
 import com.example.data.model.Homework
 import com.example.data.model.SessionNote
 import com.example.data.model.TeacherStudentAssignment
@@ -48,7 +49,7 @@ class AcademicRepository(
         "${prefix}_${UUID.randomUUID().toString().replace("-", "").take(16)}"
 
     // ---------------------------------------------------------
-    // Class Sessions (Direct Schedule & Student Dual-Approval Requests)
+    // Class Sessions (Scheduling, Approvals, Reschedule/Suspend/Cancel Remarks, Smiley Feedback)
     // ---------------------------------------------------------
     fun observeSessions(role: UserRole, uid: String): Flow<List<ClassSession>> = flow {
         requireUserId()
@@ -84,13 +85,18 @@ class AcademicRepository(
         status: String = "SCHEDULED",
         teacherApproved: Boolean = true,
         adminApproved: Boolean = true,
+        studentApproved: Boolean = true,
+        isOutOfAvailability: Boolean = false,
+        statusRemarks: String? = null,
+        recurrenceGroupId: String? = null,
         meetUrl: String? = null,
         calendarEventId: String? = null,
         meetStatus: String = "NOT_CONFIGURED",
         meetError: String? = null,
         studentEmailStatus: String = "NOT_CONFIGURED",
         teacherEmailStatus: String = "NOT_CONFIGURED",
-        adminEmailStatus: String = "NOT_CONFIGURED"
+        adminEmailStatus: String = "NOT_CONFIGURED",
+        sendNotifications: Boolean = true
     ): Result<String> {
         return try {
             val uid = requireUserId()
@@ -119,6 +125,10 @@ class AcademicRepository(
                 "status" to status,
                 "teacherApproved" to teacherApproved,
                 "adminApproved" to adminApproved,
+                "studentApproved" to studentApproved,
+                "isOutOfAvailability" to isOutOfAvailability,
+                "statusRemarks" to statusRemarks?.trim()?.takeIf { it.isNotBlank() }?.take(500),
+                "recurrenceGroupId" to recurrenceGroupId?.takeIf { it.isNotBlank() },
                 "createdByUid" to uid,
                 "createdByRole" to createdByRole.name,
                 "createdAt" to FieldValue.serverTimestamp(),
@@ -127,46 +137,80 @@ class AcademicRepository(
 
             db.collection("sessions").document(sessionId).set(payload).await()
 
-            if (createdByRole == UserRole.STUDENT) {
-                octaveRepository.createNotification(
-                    recipientUid = teacherId,
-                    title = "Student Session Request",
-                    message = "$studentName requested '$title' on $sessionDate ($startTime–$endTime). Teacher & Admin approval required.",
-                    eventType = "SESSION_REQUESTED",
-                    relatedEntityId = sessionId,
-                    emailStatus = teacherEmailStatus
-                )
-                octaveRepository.createNotification(
-                    recipientUid = "ADMIN_INBOX",
-                    title = "Student Session Request",
-                    message = "$studentName requested '$title' with $teacherName on $sessionDate ($startTime–$endTime).",
-                    eventType = "SESSION_REQUESTED",
-                    relatedEntityId = sessionId,
-                    emailStatus = adminEmailStatus
-                )
-            } else {
-                octaveRepository.createNotification(
-                    recipientUid = studentId,
-                    title = "New Class Scheduled",
-                    message = "$title with $teacherName on $sessionDate ($startTime–$endTime $timeZone).",
-                    eventType = "SESSION_SCHEDULED",
-                    relatedEntityId = sessionId,
-                    emailStatus = studentEmailStatus
-                )
-                octaveRepository.createNotification(
-                    recipientUid = teacherId,
-                    title = "Session Scheduled",
-                    message = "$title with $studentName on $sessionDate ($startTime–$endTime $timeZone).",
-                    eventType = "SESSION_SCHEDULED",
-                    relatedEntityId = sessionId,
-                    emailStatus = teacherEmailStatus
-                )
+            if (sendNotifications) {
+                when {
+                    createdByRole == UserRole.STUDENT -> {
+                        octaveRepository.createNotification(
+                            recipientUid = teacherId,
+                            title = "Student Session Request",
+                            message = "$studentName requested '$title' on $sessionDate ($startTime–$endTime $timeZone). Teacher & Admin approval required.",
+                            eventType = "SESSION_REQUESTED",
+                            relatedEntityId = sessionId,
+                            emailStatus = teacherEmailStatus
+                        )
+                        octaveRepository.createNotification(
+                            recipientUid = "ADMIN_INBOX",
+                            title = "Student Session Request",
+                            message = "$studentName requested '$title' with $teacherName on $sessionDate ($startTime–$endTime $timeZone).",
+                            eventType = "SESSION_REQUESTED",
+                            relatedEntityId = sessionId,
+                            emailStatus = adminEmailStatus
+                        )
+                    }
+                    status == "PENDING_CONFIRMATION" -> {
+                        val noteSuffix = if (isOutOfAvailability) " (Out-of-availability override — confirmation required)" else " (Awaiting Admin/Participant approval)"
+                        octaveRepository.createNotification(
+                            recipientUid = studentId,
+                            title = "Session Proposed — Confirmation Required",
+                            message = "$title with $teacherName on $sessionDate ($startTime–$endTime $timeZone)$noteSuffix.",
+                            eventType = "SESSION_PROPOSED",
+                            relatedEntityId = sessionId,
+                            emailStatus = studentEmailStatus
+                        )
+                        octaveRepository.createNotification(
+                            recipientUid = teacherId,
+                            title = "Session Proposed — Pending Confirmation",
+                            message = "$title with $studentName on $sessionDate ($startTime–$endTime $timeZone)$noteSuffix.",
+                            eventType = "SESSION_PROPOSED",
+                            relatedEntityId = sessionId,
+                            emailStatus = teacherEmailStatus
+                        )
+                        if (!adminApproved) {
+                            octaveRepository.createNotification(
+                                recipientUid = "ADMIN_INBOX",
+                                title = "Teacher Session Requires Admin Approval",
+                                message = "$teacherName scheduled '$title' with $studentName on $sessionDate ($startTime–$endTime $timeZone).",
+                                eventType = "SESSION_APPROVAL_NEEDED",
+                                relatedEntityId = sessionId,
+                                emailStatus = adminEmailStatus
+                            )
+                        }
+                    }
+                    else -> {
+                        octaveRepository.createNotification(
+                            recipientUid = studentId,
+                            title = "New Class Scheduled",
+                            message = "$title with $teacherName on $sessionDate ($startTime–$endTime $timeZone).",
+                            eventType = "SESSION_SCHEDULED",
+                            relatedEntityId = sessionId,
+                            emailStatus = studentEmailStatus
+                        )
+                        octaveRepository.createNotification(
+                            recipientUid = teacherId,
+                            title = "Session Scheduled",
+                            message = "$title with $studentName on $sessionDate ($startTime–$endTime $timeZone).",
+                            eventType = "SESSION_SCHEDULED",
+                            relatedEntityId = sessionId,
+                            emailStatus = teacherEmailStatus
+                        )
+                    }
+                }
             }
             octaveRepository.recordAuditLog(
                 createdByRole.name,
                 if (createdByRole == UserRole.STUDENT) "SESSION_REQUESTED" else "SESSION_CREATED",
                 "sessions/$sessionId",
-                "$title ($sessionDate $startTime-$endTime)"
+                "$title ($sessionDate $startTime-$endTime $timeZone, status=$status, outOfAvail=$isOutOfAvailability)"
             )
             Result.success(sessionId)
         } catch (e: CancellationException) {
@@ -188,10 +232,10 @@ class AcademicRepository(
             val updates = mutableMapOf<String, Any>(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            if (approverRole == UserRole.ADMIN) {
-                updates["adminApproved"] = true
-            } else if (approverRole == UserRole.TEACHER) {
-                updates["teacherApproved"] = true
+            when (approverRole) {
+                UserRole.ADMIN -> updates["adminApproved"] = true
+                UserRole.TEACHER -> updates["teacherApproved"] = true
+                UserRole.STUDENT -> updates["studentApproved"] = true
             }
             if (promoteToScheduled) {
                 updates["status"] = "SCHEDULED"
@@ -201,26 +245,26 @@ class AcademicRepository(
             if (promoteToScheduled) {
                 octaveRepository.createNotification(
                     recipientUid = session.studentId,
-                    title = "Session Request Approved!",
-                    message = "Both Teacher and Admin approved '${session.title}' on ${session.sessionDate} (${session.startTime}–${session.endTime}).",
+                    title = "Class Session Confirmed!",
+                    message = "'${session.title}' on ${session.sessionDate} (${session.startTime}–${session.endTime} ${session.timeZone}) is now confirmed and SCHEDULED.",
                     eventType = "SESSION_APPROVED",
                     relatedEntityId = session.id,
                     emailStatus = emailStatus
                 )
                 octaveRepository.createNotification(
                     recipientUid = session.teacherId,
-                    title = "Session Confirmed",
+                    title = "Class Session Confirmed",
                     message = "'${session.title}' with ${session.studentName} on ${session.sessionDate} is now SCHEDULED.",
                     eventType = "SESSION_APPROVED",
                     relatedEntityId = session.id,
                     emailStatus = emailStatus
                 )
             } else {
-                val waitingFor = if (approverRole == UserRole.TEACHER) "Admin" else "Teacher"
+                val targetRecipient = if (approverRole == UserRole.STUDENT) session.teacherId else session.studentId
                 octaveRepository.createNotification(
-                    recipientUid = session.studentId,
-                    title = "${approverRole.name.lowercase().replaceFirstChar { it.uppercase() }} Approved Your Session",
-                    message = "'${session.title}' on ${session.sessionDate} is now awaiting $waitingFor approval.",
+                    recipientUid = targetRecipient,
+                    title = "${approverRole.name.lowercase().replaceFirstChar { it.uppercase() }} Confirmed Session",
+                    message = "'${session.title}' on ${session.sessionDate} was confirmed by ${approverRole.name} and awaits remaining approval.",
                     eventType = "SESSION_PARTIAL_APPROVAL",
                     relatedEntityId = session.id,
                     emailStatus = emailStatus
@@ -241,34 +285,208 @@ class AcademicRepository(
         }
     }
 
+    /**
+     * Requirement 11: Schedule session must have option to reschedule, suspend, and cancel
+     * and require remarks for any status change.
+     */
     suspend fun updateSessionStatus(
         session: ClassSession,
         newStatus: String,
+        actorRole: UserRole,
+        remarks: String? = null,
+        emailStatus: String = "NOT_CONFIGURED"
+    ): Result<Unit> {
+        return try {
+            requireUserId()
+            if (newStatus in listOf("CANCELLED", "SUSPENDED", "RESCHEDULED") && actorRole != UserRole.STUDENT) {
+                require(!remarks.isNullOrBlank()) { "Remarks are required when marking a session as $newStatus." }
+            }
+            val updates = mutableMapOf<String, Any>(
+                "status" to newStatus,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (!remarks.isNullOrBlank()) {
+                updates["statusRemarks"] = remarks.trim().take(500)
+            }
+            db.collection("sessions").document(session.id).update(updates).await()
+
+            val remarksText = if (!remarks.isNullOrBlank()) " Remarks: ${remarks.trim()}" else ""
+            val eventType = when (newStatus) {
+                "CANCELLED" -> "SESSION_CANCELLED"
+                "SUSPENDED" -> "SESSION_SUSPENDED"
+                "COMPLETED" -> "SESSION_COMPLETED"
+                else -> "SESSION_STATUS_CHANGED"
+            }
+            octaveRepository.createNotification(
+                recipientUid = session.studentId,
+                title = "Session ${newStatus.lowercase().replaceFirstChar { it.uppercase() }}",
+                message = "'${session.title}' on ${session.sessionDate} is now ${newStatus.replace("_", " ")}.$remarksText",
+                eventType = eventType,
+                relatedEntityId = session.id,
+                emailStatus = emailStatus
+            )
+            if (actorRole != UserRole.TEACHER) {
+                octaveRepository.createNotification(
+                    recipientUid = session.teacherId,
+                    title = "Session ${newStatus.lowercase().replaceFirstChar { it.uppercase() }}",
+                    message = "'${session.title}' with ${session.studentName} on ${session.sessionDate} is now ${newStatus.replace("_", " ")}.$remarksText",
+                    eventType = eventType,
+                    relatedEntityId = session.id,
+                    emailStatus = emailStatus
+                )
+            }
+            octaveRepository.recordAuditLog(
+                actorRole.name,
+                "SESSION_$newStatus",
+                "sessions/${session.id}",
+                "${session.title} -> $newStatus ($remarksText)"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "sessions/${session.id}")
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Requirement 11: Reschedule a session to a new date/time with mandatory remarks.
+     */
+    suspend fun rescheduleSessionWithRemarks(
+        session: ClassSession,
+        newDate: String,
+        newStartTime: String,
+        newEndTime: String,
+        newStartEpochMillis: Long,
+        newEndEpochMillis: Long,
+        newTimeZone: String,
+        remarks: String,
         actorRole: UserRole,
         emailStatus: String = "NOT_CONFIGURED"
     ): Result<Unit> {
         return try {
             requireUserId()
-            db.collection("sessions").document(session.id).update(
-                mapOf(
-                    "status" to newStatus,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            val eventType = if (newStatus == "CANCELLED") "SESSION_CANCELLED" else "SESSION_RESCHEDULED"
+            require(remarks.trim().isNotBlank()) { "Remarks are required to reschedule a session." }
+            require(newEndEpochMillis > newStartEpochMillis) { "End time must be after start time." }
+
+            val updates = mapOf(
+                "sessionDate" to newDate,
+                "startTime" to newStartTime,
+                "endTime" to newEndTime,
+                "startEpochMillis" to newStartEpochMillis,
+                "endEpochMillis" to newEndEpochMillis,
+                "timeZone" to newTimeZone.ifBlank { session.timeZone },
+                "status" to if (actorRole == UserRole.TEACHER && !session.adminApproved) "PENDING_CONFIRMATION" else "RESCHEDULED",
+                "statusRemarks" to remarks.trim().take(500),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("sessions").document(session.id).update(updates).await()
+
+            val msg = "'${session.title}' has been rescheduled to $newDate ($newStartTime–$newEndTime $newTimeZone). Remarks: ${remarks.trim()}"
             octaveRepository.createNotification(
                 recipientUid = session.studentId,
-                title = "Session ${newStatus.lowercase().replaceFirstChar { it.uppercase() }}",
-                message = "${session.title} on ${session.sessionDate} is now ${newStatus.replace("_", " ")}.",
-                eventType = eventType,
+                title = "Class Rescheduled",
+                message = msg,
+                eventType = "SESSION_RESCHEDULED",
+                relatedEntityId = session.id,
+                emailStatus = emailStatus
+            )
+            octaveRepository.createNotification(
+                recipientUid = session.teacherId,
+                title = "Class Rescheduled",
+                message = msg,
+                eventType = "SESSION_RESCHEDULED",
                 relatedEntityId = session.id,
                 emailStatus = emailStatus
             )
             octaveRepository.recordAuditLog(
                 actorRole.name,
-                "SESSION_$newStatus",
+                "SESSION_RESCHEDULED",
                 "sessions/${session.id}",
-                "${session.title} -> $newStatus"
+                "Rescheduled ${session.title} to $newDate $newStartTime-$newEndTime — Remarks: ${remarks.trim()}"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "sessions/${session.id}")
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Requirement 13: Post-class smiley feedback (Sad 😞, Normal 😐, Happy 😊) from Student to Teacher
+     * and Teacher to Student, updating the Teacher's rating out of 5.
+     */
+    suspend fun submitSessionFeedback(
+        session: ClassSession,
+        actorRole: UserRole,
+        mood: FeedbackMood,
+        comment: String?
+    ): Result<Unit> {
+        return try {
+            requireUserId()
+            require(session.status == "COMPLETED") { "Feedback can only be submitted after the class is completed." }
+
+            val updates = mutableMapOf<String, Any>(
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (actorRole == UserRole.STUDENT) {
+                val alreadyRated = session.studentFeedbackScore != null
+                updates["studentFeedbackMood"] = mood.name
+                updates["studentFeedbackScore"] = mood.scoreOutOf5
+                if (!comment.isNullOrBlank()) {
+                    updates["studentFeedbackComment"] = comment.trim().take(500)
+                }
+                db.collection("sessions").document(session.id).update(updates).await()
+
+                // Increment Teacher's rating out of 5.0 if this is the student's first rating for this session
+                if (!alreadyRated) {
+                    runCatching {
+                        val teacherRef = db.collection("users").document(session.teacherId)
+                        val tSnap = teacherRef.get().await()
+                        if (tSnap.exists()) {
+                            val currentTotal = tSnap.getLong("ratingTotalScore") ?: 0L
+                            val currentCount = tSnap.getLong("ratingCount") ?: 0L
+                            teacherRef.update(
+                                mapOf(
+                                    "ratingTotalScore" to (currentTotal + mood.scoreOutOf5),
+                                    "ratingCount" to (currentCount + 1L),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            ).await()
+                        }
+                    }
+                }
+                octaveRepository.createNotification(
+                    recipientUid = session.teacherId,
+                    title = "New Class Feedback (${mood.emoji} ${mood.label})",
+                    message = "${session.studentName} rated '${session.title}' as ${mood.emoji} ${mood.label} (${mood.scoreOutOf5}/5).",
+                    eventType = "SESSION_FEEDBACK",
+                    relatedEntityId = session.id
+                )
+            } else {
+                updates["teacherFeedbackMood"] = mood.name
+                updates["teacherFeedbackScore"] = mood.scoreOutOf5
+                if (!comment.isNullOrBlank()) {
+                    updates["teacherFeedbackComment"] = comment.trim().take(500)
+                }
+                db.collection("sessions").document(session.id).update(updates).await()
+                octaveRepository.createNotification(
+                    recipientUid = session.studentId,
+                    title = "Teacher Class Feedback (${mood.emoji} ${mood.label})",
+                    message = "${session.teacherName} shared feedback on '${session.title}': ${mood.emoji} ${mood.label}.",
+                    eventType = "SESSION_FEEDBACK",
+                    relatedEntityId = session.id
+                )
+            }
+
+            octaveRepository.recordAuditLog(
+                actorRole.name,
+                "SESSION_FEEDBACK_SUBMITTED",
+                "sessions/${session.id}",
+                "${actorRole.name} rated ${session.title}: ${mood.name} (${mood.scoreOutOf5}/5)"
             )
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -330,6 +548,7 @@ class AcademicRepository(
     ): Result<String> {
         return try {
             val uid = requireUserId()
+            require(sender.canUseChat) { "Chat feature is currently disabled for your account by the Administrator." }
             val trimmed = body.trim()
             require(trimmed.length in 1..1500) { "Message must be between 1 and 1500 characters." }
             val msgId = safeDocId("msg")

@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -8,6 +10,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -17,20 +21,28 @@ import androidx.compose.material.icons.outlined.AssignmentInd
 import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.EventBusy
 import androidx.compose.material.icons.outlined.Grading
 import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.HourglassEmpty
+import androidx.compose.material.icons.outlined.LockReset
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.School
+import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.SupervisorAccount
+import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -42,14 +54,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.model.Course
 import com.example.data.model.DEFAULT_TIMEZONE
+import com.example.data.model.DeletedAccountRecord
 import com.example.data.model.StudentHourBalance
 import com.example.data.model.UserAccount
 import com.example.data.model.UserAvailability
 import com.example.data.model.UserRole
+import com.example.data.model.allSupportedTimeZones
+import com.example.data.model.detectDeviceTimeZone
+import com.example.data.model.formatRelativeLastActive
 import com.example.ui.components.BarDatum
 import com.example.ui.components.ChartPalette
 import com.example.ui.components.ConfirmDestructiveDialog
@@ -65,10 +83,15 @@ import com.example.ui.components.SectionHeader
 import com.example.ui.components.SelectorDropdown
 import com.example.ui.components.StatusPill
 import com.example.ui.components.StudentHoursSummaryStrip
+import com.example.ui.components.UserAvatar
+import com.example.ui.components.UserProfileModalDialog
 import com.example.ui.components.VerifiedRoleBadge
 import com.example.ui.components.VerticalBarChartCard
+import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.OctaveAmber
+import com.example.ui.theme.OctaveAmberBg
 import com.example.ui.theme.OctaveEmerald
+import com.example.ui.theme.OctaveEmeraldBg
 import com.example.ui.theme.OctaveNavy800
 import com.example.ui.theme.OctaveRose
 import com.example.ui.theme.OctaveSky
@@ -92,6 +115,7 @@ fun AdminDashboardScreen(
     val activeTeachers = teachers.count { it.status == "ACTIVE" }
     val pendingTeachers = teachers.count { it.status == "PENDING_APPROVAL" }
     val activeCourses = state.courses.count { it.status == "ACTIVE" }
+    val onlineUsersCount = state.users.count { it.onlineStatus && it.role != "ADMIN" }
 
     val todayStr = remember {
         SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
@@ -109,7 +133,7 @@ fun AdminDashboardScreen(
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         SectionHeader(
             title = "Executive Overview",
-            subtitle = "Tap any metric card to inspect live records"
+            subtitle = "Tap any metric card to inspect live records • $onlineUsersCount user(s) online now"
         )
 
         val metrics = listOf(
@@ -181,9 +205,9 @@ fun AdminDashboardScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Student Session Requests", style = MaterialTheme.typography.titleMedium)
+                        Text("Sessions Awaiting Approval", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "$pendingSessionRequests session request(s) awaiting Teacher & Admin approval.",
+                            "$pendingSessionRequests session(s) awaiting Admin, Teacher, or Student confirmation.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -311,6 +335,11 @@ fun AdminUsersManagementScreen(
     var statusFilter by remember { mutableStateOf(initialStatusFilter) }
     var showAddDialog by remember { mutableStateOf(false) }
     var confirmActionUser by remember { mutableStateOf<Pair<UserAccount, String>?>(null) }
+    var deleteAccountTarget by remember { mutableStateOf<UserAccount?>(null) }
+    var convertRoleTarget by remember { mutableStateOf<UserAccount?>(null) }
+    var manageFeaturesTarget by remember { mutableStateOf<UserAccount?>(null) }
+    var editRatingTarget by remember { mutableStateOf<UserAccount?>(null) }
+    var profileModalTarget by remember { mutableStateOf<UserAccount?>(null) }
     var editingAvailabilityFor by remember { mutableStateOf<UserAccount?>(null) }
     var creditHoursTarget by remember { mutableStateOf<UserAccount?>(null) }
     var enrollStudentTarget by remember { mutableStateOf<UserAccount?>(null) }
@@ -325,7 +354,6 @@ fun AdminUsersManagementScreen(
     val activeStudents = state.users.filter { it.role == "STUDENT" && it.status == "ACTIVE" }
     val activeCourses = state.courses.filter { it.status == "ACTIVE" }
 
-    // Sort with latest registered or enrolled on top
     val roleUsers = state.users
         .filter { it.role == roleFilter.name }
         .sortedByDescending { u ->
@@ -336,12 +364,16 @@ fun AdminUsersManagementScreen(
             maxOf(regSec, enrSec)
         }
 
+    val deletedForRole = state.deletedAccounts.filter { it.role == roleFilter.name }
+
     val filtered = roleUsers.filter { u ->
         val matchesStatus = statusFilter == "ALL" || u.status == statusFilter
         val q = search.trim().lowercase()
         val matchesQuery = q.isBlank() ||
             u.fullName.lowercase().contains(q) ||
             u.email.lowercase().contains(q) ||
+            (u.city?.lowercase()?.contains(q) == true) ||
+            (u.phoneNumber?.lowercase()?.contains(q) == true) ||
             (u.subjectExpertise?.lowercase()?.contains(q) == true) ||
             (u.courseInterest?.lowercase()?.contains(q) == true)
         matchesStatus && matchesQuery
@@ -349,11 +381,12 @@ fun AdminUsersManagementScreen(
 
     val title = if (roleFilter == UserRole.STUDENT) "Students Directory" else "Teachers Directory"
     val addLabel = if (roleFilter == UserRole.STUDENT) "Add Student" else "Add Teacher"
+    val onlineCount = roleUsers.count { it.onlineStatus }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SectionHeader(
             title = title,
-            subtitle = "${roleUsers.size} total (newest on top) • ${roleUsers.count { it.status == "PENDING_APPROVAL" }} pending",
+            subtitle = "${roleUsers.size} active/pending • $onlineCount online • ${deletedForRole.size} deleted",
             actionLabel = addLabel,
             actionTestTag = "add_${roleFilter.name.lowercase()}_button",
             onAction = { showAddDialog = true }
@@ -362,16 +395,33 @@ fun AdminUsersManagementScreen(
         OctaveSearchBar(
             query = search,
             onQueryChange = { search = it },
-            placeholder = "Search by name, email, or subject..."
+            placeholder = "Search by name, email, phone, city, or subject..."
         )
 
+        // Requirement 6: Filter includes DELETED so Admin can inspect deleted account details
         FilterChipBar(
-            options = listOf("ALL", "PENDING_APPROVAL", "ACTIVE", "SUSPENDED", "REJECTED"),
+            options = listOf("ALL", "PENDING_APPROVAL", "ACTIVE", "SUSPENDED", "REJECTED", "DELETED"),
             selected = statusFilter,
             onSelect = { statusFilter = it }
         )
 
-        if (filtered.isEmpty()) {
+        if (statusFilter == "DELETED") {
+            val filteredDeleted = deletedForRole.filter { d ->
+                val q = search.trim().lowercase()
+                q.isBlank() || d.fullName.lowercase().contains(q) || d.email.lowercase().contains(q)
+            }
+            if (filteredDeleted.isEmpty()) {
+                EmptyStateCard(
+                    icon = Icons.Outlined.DeleteForever,
+                    title = "No deleted ${roleFilter.name.lowercase()} accounts",
+                    description = "When Admin deletes an account completely from the active database, an archive record is kept here so Admin can still view its details while allowing the user to register again."
+                )
+            } else {
+                filteredDeleted.forEach { del ->
+                    DeletedAccountArchiveCard(record = del)
+                }
+            }
+        } else if (filtered.isEmpty()) {
             EmptyStateCard(
                 icon = if (roleFilter == UserRole.STUDENT) Icons.Outlined.School else Icons.Outlined.SupervisorAccount,
                 title = "No ${roleFilter.name.lowercase()}s found",
@@ -400,24 +450,84 @@ fun AdminUsersManagementScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.Top
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(user.fullName, style = MaterialTheme.typography.titleMedium)
-                                VerifiedRoleBadge(role = roleFilter, status = user.status)
-                            }
-                            Text(
-                                user.email,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            // Requirement 15 & 20: Profile photo + Admin-only online status dot
+                            UserAvatar(
+                                fullName = user.fullName,
+                                photoBase64 = user.photoBase64,
+                                size = 48.dp,
+                                showOnlineDot = true,
+                                isOnline = user.onlineStatus
                             )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(user.fullName, style = MaterialTheme.typography.titleMedium)
+                                    VerifiedRoleBadge(role = roleFilter, status = user.status)
+                                }
+                                Text(
+                                    user.email,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                // Requirement 20: Only Admin can see online status & last active time
+                                Text(
+                                    text = formatRelativeLastActive(user.lastActiveEpochMillis, user.onlineStatus),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (user.onlineStatus) OctaveEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
-                        StatusPill(text = user.status)
+                        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            StatusPill(text = user.status)
+                            if (roleFilter == UserRole.TEACHER) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = OctaveAmberBg,
+                                    modifier = Modifier.clickable { editRatingTarget = user }
+                                ) {
+                                    Text(
+                                        text = "${user.formattedRatingOutOf5} (${user.ratingCount})",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = OctaveAmber,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     Spacer(Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "TZ: ${user.preferredTimeZone}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                            color = OctaveSky
+                        )
+                        if (!user.city.isNullOrBlank()) {
+                            Text("City: ${user.city}", style = MaterialTheme.typography.labelSmall)
+                        }
+                        if (!user.phoneNumber.isNullOrBlank()) {
+                            Text("Phone: ${user.phoneNumber}", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    if (!user.address.isNullOrBlank()) {
+                        Text(
+                            text = "Address: ${user.address}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
                     if (roleFilter == UserRole.STUDENT) {
                         if (!user.courseInterest.isNullOrBlank()) {
                             Text("Course Interest: ${user.courseInterest}", style = MaterialTheme.typography.bodySmall)
@@ -446,25 +556,10 @@ fun AdminUsersManagementScreen(
                     )
                     if (availability != null) {
                         Text(
-                            "Availability: Mon–Fri ${availability.monday} • Sat ${availability.saturday} • Sun ${availability.sunday}",
+                            "Availability (${availability.timeZone}): Mon–Fri ${availability.monday} • Sat ${availability.saturday} • Sun ${availability.sunday}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    }
-
-                    if (roleFilter == UserRole.TEACHER && user.status == "ACTIVE") {
-                        Spacer(Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Allow Session Scheduling", style = MaterialTheme.typography.bodySmall)
-                            Switch(
-                                checked = user.canScheduleSessions,
-                                onCheckedChange = { viewModel.adminToggleTeacherScheduling(user, it) }
-                            )
-                        }
                     }
 
                     Spacer(Modifier.height(10.dp))
@@ -506,13 +601,22 @@ fun AdminUsersManagementScreen(
                                         onClick = { creditHoursTarget = user },
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier.testTag("credit_hours_${user.uid}")
-                                    ) { Text("Credit Hours") }
+                                    ) { Text("Credit / Remove Hours") }
                                 } else {
                                     Button(
                                         onClick = { pairTarget = user },
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier.testTag("pair_student_${user.uid}")
                                     ) { Text("Pair Student") }
+                                    OutlinedButton(
+                                        onClick = { editRatingTarget = user },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.testTag("edit_rating_${user.uid}")
+                                    ) {
+                                        Icon(Icons.Outlined.Star, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Edit Rating")
+                                    }
                                 }
                                 OutlinedButton(
                                     onClick = { editingAvailabilityFor = user },
@@ -522,7 +626,7 @@ fun AdminUsersManagementScreen(
                                 OutlinedButton(
                                     onClick = { confirmActionUser = user to "SUSPENDED" },
                                     shape = RoundedCornerShape(10.dp)
-                                ) { Text("Suspend", color = OctaveRose) }
+                                ) { Text("Suspend", color = OctaveAmber) }
                             }
                             else -> {
                                 Button(
@@ -530,6 +634,61 @@ fun AdminUsersManagementScreen(
                                     shape = RoundedCornerShape(10.dp)
                                 ) { Text("Reactivate") }
                             }
+                        }
+
+                        // Requirement 14: Admin can view and edit both Student and Teacher profiles
+                        OutlinedButton(
+                            onClick = { profileModalTarget = user },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag("edit_profile_${user.uid}")
+                        ) {
+                            Icon(Icons.Outlined.Person, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Profile / Edit")
+                        }
+
+                        // Requirement 14 & 19: Admin can manage app features for Teacher & Student
+                        OutlinedButton(
+                            onClick = { manageFeaturesTarget = user },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag("manage_features_${user.uid}")
+                        ) {
+                            Icon(Icons.Outlined.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("App Features")
+                        }
+
+                        // Requirement 9: Convert Student account to Teacher and vice-versa
+                        OutlinedButton(
+                            onClick = { convertRoleTarget = user },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag("convert_role_${user.uid}")
+                        ) {
+                            Icon(Icons.Outlined.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (roleFilter == UserRole.STUDENT) "Convert to Teacher" else "Convert to Student")
+                        }
+
+                        // Requirement 21: Admin can reset password / OTP verification for other users
+                        OutlinedButton(
+                            onClick = { viewModel.adminResetUserPasswordAndOtp(user) },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag("reset_password_${user.uid}")
+                        ) {
+                            Icon(Icons.Outlined.LockReset, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Reset Password/OTP")
+                        }
+
+                        // Requirement 6: Complete deletion from portal & active database (archived in Deleted Accounts)
+                        OutlinedButton(
+                            onClick = { deleteAccountTarget = user },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag("delete_account_${user.uid}")
+                        ) {
+                            Icon(Icons.Outlined.DeleteForever, contentDescription = null, tint = OctaveRose, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Delete Account", color = OctaveRose)
                         }
                     }
                 }
@@ -541,14 +700,27 @@ fun AdminUsersManagementScreen(
         AddUserDialog(
             role = roleFilter,
             onDismiss = { showAddDialog = false },
-            onCreate = { name, email, parent, interest, expertise, bio, canSched ->
-                viewModel.adminCreateUser(roleFilter, name, email, parent, interest, expertise, bio, canSched)
+            onCreate = { name, email, parent, interest, expertise, bio, canSched, phone, city, address, tz ->
+                viewModel.adminCreateUser(
+                    role = roleFilter,
+                    fullName = name,
+                    email = email,
+                    parentEmail = parent,
+                    courseInterest = interest,
+                    subjectExpertise = expertise,
+                    bio = bio,
+                    canScheduleSessions = canSched,
+                    phoneNumber = phone,
+                    address = address,
+                    city = city,
+                    preferredTimeZone = tz
+                )
                 showAddDialog = false
             }
         )
     }
 
-    // Post-create or post-approve student onboarding prompt (Enroll / Assign / Credit Hours)
+    // Post-create or post-approve student onboarding prompt
     val onboardStudent = state.recentlyCreatedStudent ?: postApproveStudent
     if (onboardStudent != null && roleFilter == UserRole.STUDENT) {
         AlertDialog(
@@ -591,13 +763,97 @@ fun AdminUsersManagementScreen(
         )
     }
 
+    // Requirement 14: View / Edit Profile Modal
+    profileModalTarget?.let { target ->
+        UserProfileModalDialog(
+            targetUser = target,
+            viewerRole = UserRole.ADMIN,
+            canEdit = true,
+            onDismiss = { profileModalTarget = null },
+            onSaveEdits = { fullName, parentEmail, courseInterest, subjectExpertise, bio, phoneNumber, address, city, sharePhone, preferredTz ->
+                viewModel.adminOrTeacherUpdateUserProfile(
+                    targetUid = target.uid,
+                    fullName = fullName,
+                    parentEmail = parentEmail,
+                    courseInterest = courseInterest,
+                    subjectExpertise = subjectExpertise,
+                    bio = bio,
+                    phoneNumber = phoneNumber,
+                    address = address,
+                    city = city,
+                    sharePhoneWithStudents = sharePhone,
+                    preferredTimeZone = preferredTz
+                )
+            }
+        )
+    }
+
+    // Requirement 14 & 19: Manage User Features Dialog
+    manageFeaturesTarget?.let { target ->
+        AdminManageUserFeaturesDialog(
+            user = target,
+            onDismiss = { manageFeaturesTarget = null },
+            onSave = { canSched, canEditStu, canChat, canHw, canReq ->
+                viewModel.adminManageUserFeatures(
+                    user = target,
+                    canScheduleSessions = canSched,
+                    canEditStudentProfiles = canEditStu,
+                    canUseChat = canChat,
+                    canUploadHomework = canHw,
+                    canRequestSessions = canReq
+                )
+                manageFeaturesTarget = null
+            }
+        )
+    }
+
+    // Requirement 13: Admin-only Rating Manipulation Dialog
+    editRatingTarget?.let { teacher ->
+        AdminEditTeacherRatingDialog(
+            teacher = teacher,
+            onDismiss = { editRatingTarget = null },
+            onSaveRating = { newRating ->
+                viewModel.adminOverrideTeacherRating(teacher, newRating)
+                editRatingTarget = null
+            }
+        )
+    }
+
+    // Requirement 9: Convert Role Confirmation Dialog
+    convertRoleTarget?.let { target ->
+        val nextRoleLabel = if (target.roleEnum == UserRole.STUDENT) "TEACHER" else "STUDENT"
+        ConfirmDestructiveDialog(
+            title = "Convert ${target.fullName} to $nextRoleLabel?",
+            message = "This will convert ${target.fullName}'s account role from ${target.role} to $nextRoleLabel while preserving their profile and email verification.",
+            confirmLabel = "Convert to $nextRoleLabel",
+            onConfirm = {
+                viewModel.adminConvertUserRole(target)
+                convertRoleTarget = null
+            },
+            onDismiss = { convertRoleTarget = null }
+        )
+    }
+
+    // Requirement 6: Complete Account Deletion Dialog
+    deleteAccountTarget?.let { target ->
+        AdminDeleteAccountDialog(
+            user = target,
+            onDismiss = { deleteAccountTarget = null },
+            onConfirmDelete = { reason ->
+                viewModel.adminDeleteUserAccountCompletely(target, reason)
+                deleteAccountTarget = null
+            }
+        )
+    }
+
+    // Requirement 7: Credit OR Remove Hours Dialog
     creditHoursTarget?.let { student ->
         CreditHoursDialog(
             student = student,
             balance = state.hourBalances.firstOrNull { it.studentId == student.uid },
             onDismiss = { creditHoursTarget = null },
-            onCredit = { hrs ->
-                viewModel.adminCreditStudentHours(student, hrs)
+            onAdjustHours = { deltaHrs ->
+                viewModel.adminCreditStudentHours(student, deltaHrs)
                 creditHoursTarget = null
             }
         )
@@ -696,7 +952,7 @@ fun AdminUsersManagementScreen(
     confirmActionUser?.let { (target, targetStatus) ->
         ConfirmDestructiveDialog(
             title = "${targetStatus.lowercase().replaceFirstChar { it.uppercase() }} ${target.fullName}?",
-            message = "This will immediately update ${target.fullName}'s access permissions in Octave Tutors.",
+            message = "This will immediately update ${target.fullName}'s access status in Octave Tutors. Suspended accounts are temporarily paused and can be reactivated anytime.",
             confirmLabel = targetStatus.lowercase().replaceFirstChar { it.uppercase() },
             onConfirm = {
                 viewModel.adminUpdateUserStatus(target, targetStatus)
@@ -726,39 +982,308 @@ fun AdminUsersManagementScreen(
     }
 }
 
+/**
+ * Requirement 6: Deleted account archive card visible to Admin after complete removal from active database.
+ */
+@Composable
+private fun DeletedAccountArchiveCard(record: DeletedAccountRecord) {
+    OctaveCard(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(record.fullName, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    record.email,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            StatusPill(text = "DELETED (${record.role})", tone = "CANCELLED")
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "Removed from active database • User can register again with ${record.email}",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = OctaveEmerald
+        )
+        if (!record.phoneNumber.isNullOrBlank() || !record.city.isNullOrBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = listOfNotNull(
+                    record.phoneNumber?.let { "Phone: $it" },
+                    record.city?.let { "City: $it" },
+                    record.address?.let { "Address: $it" }
+                ).joinToString(" • "),
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+        if (!record.subjectExpertise.isNullOrBlank()) {
+            Text("Subject Expertise: ${record.subjectExpertise}", style = MaterialTheme.typography.bodySmall)
+        }
+        if (!record.courseInterest.isNullOrBlank()) {
+            Text("Course Interest: ${record.courseInterest}", style = MaterialTheme.typography.bodySmall)
+        }
+        if (!record.deletedReason.isNullOrBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Deletion Reason: ${record.deletedReason}",
+                style = MaterialTheme.typography.bodySmall,
+                color = OctaveRose
+            )
+        }
+    }
+}
+
+/**
+ * Requirement 6: Dialog to completely delete a Teacher or Student account from the active database
+ * while archiving its details in /deleted_accounts.
+ */
+@Composable
+private fun AdminDeleteAccountDialog(
+    user: UserAccount,
+    onDismiss: () -> Unit,
+    onConfirmDelete: (String) -> Unit
+) {
+    var reason by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Delete ${user.fullName} Completely?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "This will completely remove ${user.fullName} (${user.email}) from the active users database, email registry, and availability records so they can register again in the future.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    "A snapshot of their account details will remain visible to you under the 'DELETED' filter.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = reason,
+                    onValueChange = { reason = it },
+                    label = { Text("Reason for Deletion (Optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirmDelete(reason.ifBlank { "Deleted by Administrator" }) },
+                colors = ButtonDefaults.buttonColors(containerColor = OctaveRose)
+            ) {
+                Text("Delete Completely")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+/**
+ * Requirement 14 & 19: Admin can manage app features for Teacher and Student accounts,
+ * including allowing a Teacher to edit paired Student profiles.
+ */
+@Composable
+private fun AdminManageUserFeaturesDialog(
+    user: UserAccount,
+    onDismiss: () -> Unit,
+    onSave: (Boolean, Boolean, Boolean, Boolean, Boolean) -> Unit
+) {
+    var canSchedule by remember(user) { mutableStateOf(user.canScheduleSessions) }
+    var canEditStudents by remember(user) { mutableStateOf(user.canEditStudentProfiles) }
+    var canChat by remember(user) { mutableStateOf(user.canUseChat) }
+    var canHomework by remember(user) { mutableStateOf(user.canUploadHomework) }
+    var canRequest by remember(user) { mutableStateOf(user.canRequestSessions) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("App Features — ${user.fullName}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Enable or restrict specific portal features for this ${user.role.lowercase()} account:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (user.roleEnum == UserRole.TEACHER) {
+                    FeatureToggleItem(
+                        label = "Allow Scheduling Class Sessions",
+                        checked = canSchedule,
+                        onCheckedChange = { canSchedule = it }
+                    )
+                    FeatureToggleItem(
+                        label = "Allow Teacher to Edit Paired Student Profiles",
+                        checked = canEditStudents,
+                        onCheckedChange = { canEditStudents = it }
+                    )
+                } else if (user.roleEnum == UserRole.STUDENT) {
+                    FeatureToggleItem(
+                        label = "Allow Student to Request Sessions from Teachers",
+                        checked = canRequest,
+                        onCheckedChange = { canRequest = it }
+                    )
+                }
+                FeatureToggleItem(
+                    label = "Enable Paired 1:1 Chat",
+                    checked = canChat,
+                    onCheckedChange = { canChat = it }
+                )
+                FeatureToggleItem(
+                    label = if (user.roleEnum == UserRole.TEACHER) "Allow Assigning & Grading Homework" else "Allow Uploading Homework Submissions",
+                    checked = canHomework,
+                    onCheckedChange = { canHomework = it }
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSave(canSchedule, canEditStudents, canChat, canHomework, canRequest) }) {
+                Text("Save Feature Access")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
+private fun FeatureToggleItem(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+/**
+ * Requirement 13: Only Admin can manipulate/override Teacher ratings out of 5.0.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AdminEditTeacherRatingDialog(
+    teacher: UserAccount,
+    onDismiss: () -> Unit,
+    onSaveRating: (Double) -> Unit
+) {
+    var ratingText by remember(teacher) {
+        mutableStateOf(String.format(Locale.US, "%.1f", teacher.displayRatingOutOf5))
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Adjust Rating — ${teacher.fullName}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Current Rating: ${teacher.formattedRatingOutOf5} from ${teacher.ratingCount} student feedback review(s). Only Admin can manually override teacher ratings.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("3.5", "4.0", "4.5", "4.8", "5.0").forEach { preset ->
+                        OutlinedButton(
+                            onClick = { ratingText = preset },
+                            shape = RoundedCornerShape(10.dp)
+                        ) { Text("★ $preset") }
+                    }
+                }
+                OutlinedTextField(
+                    value = ratingText,
+                    onValueChange = { ratingText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                    label = { Text("Rating out of 5.0 (0.0 – 5.0)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            val parsed = ratingText.toDoubleOrNull()
+            Button(
+                onClick = { if (parsed != null) onSaveRating(parsed.coerceIn(0.0, 5.0)) },
+                enabled = parsed != null && parsed in 0.0..5.0
+            ) { Text("Save Rating") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+/**
+ * Requirement 7: Admin has option to Credit (+) OR Remove (-) hours in student account.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CreditHoursDialog(
     student: UserAccount,
     balance: StudentHourBalance?,
     onDismiss: () -> Unit,
-    onCredit: (Double) -> Unit
+    onAdjustHours: (Double) -> Unit
 ) {
+    var isRemoveMode by remember { mutableStateOf(false) }
     var hoursText by remember { mutableStateOf("10") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Credit Hours — ${student.fullName}") },
+        title = { Text("Manage Study Hours — ${student.fullName}") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 StudentHoursSummaryStrip(balance = balance)
-                Text(
-                    "Only Admin can credit study hours. Sessions can only be scheduled while remaining hours are available.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (!isRemoveMode) OctaveEmeraldBg else MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, if (!isRemoveMode) OctaveEmerald else MaterialTheme.colorScheme.outline),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { isRemoveMode = false }
+                    ) {
+                        Text(
+                            text = "+ Credit Hours",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (!isRemoveMode) OctaveEmerald else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp)
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isRemoveMode) OctaveRose.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, if (isRemoveMode) OctaveRose else MaterialTheme.colorScheme.outline),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { isRemoveMode = true }
+                    ) {
+                        Text(
+                            text = "− Remove Hours",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (isRemoveMode) OctaveRose else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp)
+                        )
+                    }
+                }
+
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("1", "5", "10", "20").forEach { preset ->
+                    listOf("1", "2", "5", "10", "20").forEach { preset ->
                         OutlinedButton(
                             onClick = { hoursText = preset },
                             shape = RoundedCornerShape(10.dp)
-                        ) { Text("+${preset}h") }
+                        ) { Text("${if (isRemoveMode) "-" else "+"}${preset}h") }
                     }
                 }
                 OutlinedTextField(
                     value = hoursText,
                     onValueChange = { hoursText = it.filter { ch -> ch.isDigit() || ch == '.' } },
-                    label = { Text("Hours to Credit (e.g. 10 or 2.5)") },
+                    label = { Text(if (isRemoveMode) "Hours to Remove (e.g. 2 or 5)" else "Hours to Credit (e.g. 10 or 2.5)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -767,9 +1292,12 @@ private fun CreditHoursDialog(
         confirmButton = {
             val parsed = hoursText.toDoubleOrNull() ?: 0.0
             Button(
-                onClick = { onCredit(parsed) },
-                enabled = parsed > 0.0
-            ) { Text("Credit Hours") }
+                onClick = { onAdjustHours(if (isRemoveMode) -parsed else parsed) },
+                enabled = parsed > 0.0,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isRemoveMode) OctaveRose else MaterialTheme.colorScheme.primary
+                )
+            ) { Text(if (isRemoveMode) "Remove Hours" else "Credit Hours") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
@@ -779,15 +1307,21 @@ private fun CreditHoursDialog(
 private fun AddUserDialog(
     role: UserRole,
     onDismiss: () -> Unit,
-    onCreate: (String, String, String?, String?, String?, String?, Boolean) -> Unit
+    onCreate: (String, String, String?, String?, String?, String?, Boolean, String?, String?, String?, String) -> Unit
 ) {
     var name by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
+    var phone by remember { mutableStateOf("") }
+    var city by remember { mutableStateOf("") }
+    var address by remember { mutableStateOf("") }
+    var preferredTz by remember { mutableStateOf(detectDeviceTimeZone()) }
     var parentEmail by remember { mutableStateOf("") }
     var courseInterest by remember { mutableStateOf("") }
     var subjectExpertise by remember { mutableStateOf("") }
     var bio by remember { mutableStateOf("") }
     var canSchedule by remember { mutableStateOf(true) }
+
+    val timeZones = remember { allSupportedTimeZones() }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -799,6 +1333,16 @@ private fun AddUserDialog(
             ) {
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Full Name *") }, singleLine = true)
                 OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Email Address * (checked for duplicates)") }, singleLine = true)
+                SelectorDropdown(
+                    label = "Time Zone",
+                    selectedLabel = preferredTz,
+                    options = timeZones,
+                    optionLabel = { it },
+                    onSelect = { preferredTz = it }
+                )
+                OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Phone Number (Optional)") }, singleLine = true)
+                OutlinedTextField(value = city, onValueChange = { city = it }, label = { Text("City (Optional)") }, singleLine = true)
+                OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text("Address (Optional)") }, singleLine = true)
                 if (role == UserRole.STUDENT) {
                     OutlinedTextField(value = parentEmail, onValueChange = { parentEmail = it }, label = { Text("Parent Email") }, singleLine = true)
                     OutlinedTextField(value = courseInterest, onValueChange = { courseInterest = it }, label = { Text("Course Interest") }, singleLine = true)
@@ -814,7 +1358,21 @@ private fun AddUserDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onCreate(name, email, parentEmail, courseInterest, subjectExpertise, bio, canSchedule) },
+                onClick = {
+                    onCreate(
+                        name,
+                        email,
+                        parentEmail.takeIf { it.isNotBlank() },
+                        courseInterest.takeIf { it.isNotBlank() },
+                        subjectExpertise.takeIf { it.isNotBlank() },
+                        bio.takeIf { it.isNotBlank() },
+                        canSchedule,
+                        phone.takeIf { it.isNotBlank() },
+                        city.takeIf { it.isNotBlank() },
+                        address.takeIf { it.isNotBlank() },
+                        preferredTz
+                    )
+                },
                 enabled = name.trim().length >= 2 && email.contains("@")
             ) { Text("Create") }
         },
@@ -829,6 +1387,7 @@ fun AvailabilityEditorDialog(
     onDismiss: () -> Unit,
     onSave: (UserAvailability) -> Unit
 ) {
+    var tz by remember { mutableStateOf(initial.timeZone.ifBlank { detectDeviceTimeZone() }) }
     var mon by remember { mutableStateOf(initial.monday) }
     var tue by remember { mutableStateOf(initial.tuesday) }
     var wed by remember { mutableStateOf(initial.wednesday) }
@@ -837,6 +1396,8 @@ fun AvailabilityEditorDialog(
     var sat by remember { mutableStateOf(initial.saturday) }
     var sun by remember { mutableStateOf(initial.sunday) }
     var requestNote by remember { mutableStateOf(initial.pendingChangeNote.orEmpty()) }
+
+    val timeZones = remember(tz) { allSupportedTimeZones(listOf(tz)) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -851,6 +1412,13 @@ fun AvailabilityEditorDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                SelectorDropdown(
+                    label = "Availability Time Zone",
+                    selectedLabel = tz,
+                    options = timeZones,
+                    optionLabel = { it },
+                    onSelect = { tz = it }
+                )
                 Text(
                     "Format: HH:mm-HH:mm (e.g. 15:00-21:00) or Unavailable",
                     style = MaterialTheme.typography.bodySmall,
@@ -879,6 +1447,7 @@ fun AvailabilityEditorDialog(
                 onClick = {
                     onSave(
                         initial.copy(
+                            timeZone = tz,
                             monday = mon.trim(),
                             tuesday = tue.trim(),
                             wednesday = wed.trim(),

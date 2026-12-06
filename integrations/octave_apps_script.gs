@@ -130,9 +130,14 @@ function handleSendOtp(body) {
     name: SENDER_DISPLAY_NAME,
     replyTo: AUTHORIZED_ADMIN_EMAIL,
     subject: "Octave Tutors — Email Verification Code",
-    body: "Your Octave Tutors 6-digit verification code is: " + code +
-      "\n\nThis code expires in 5 minutes and can only be used once.\n" +
-      "If you did not request this, please ignore this email.\n\n— Octave Tutors"
+    body: "Dear Member,\n\n" +
+      "Your Octave Tutors 6-digit email verification code is:\n\n" +
+      "----------------------------------------\n" +
+      "Verification Code: " + code + "\n" +
+      "Validity: 5 minutes (single use)\n" +
+      "----------------------------------------\n\n" +
+      "If you did not request this verification code, please ignore this email.\n\n" +
+      "Regards,\nAdmin\nOctave Tutors"
   });
 
   // Never return the OTP in the response
@@ -183,12 +188,16 @@ function handleSendNotificationEmail(body) {
   if (quota <= 1) {
     return jsonResponse({ ok: false, error: "Daily Gmail sending quota reached." });
   }
+  let rawBody = String(body.body || "").trim();
+  if (rawBody.indexOf("Regards,\nAdmin\nOctave Tutors") === -1) {
+    rawBody = rawBody + "\n\nRegards,\nAdmin\nOctave Tutors";
+  }
   MailApp.sendEmail({
     to: to,
     name: SENDER_DISPLAY_NAME,
     replyTo: AUTHORIZED_ADMIN_EMAIL,
     subject: String(body.subject || "Octave Tutors Notification"),
-    body: String(body.body || "") + "\n\n— Sent from Octave Tutors (" + AUTHORIZED_ADMIN_EMAIL + ")"
+    body: rawBody
   });
   return jsonResponse({ ok: true, remainingQuota: MailApp.getRemainingDailyQuota() });
 }

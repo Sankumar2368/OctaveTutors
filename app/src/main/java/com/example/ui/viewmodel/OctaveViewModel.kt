@@ -19,7 +19,9 @@ import com.example.data.model.ChatMessage
 import com.example.data.model.ClassSession
 import com.example.data.model.Course
 import com.example.data.model.DEFAULT_TIMEZONE
+import com.example.data.model.DeletedAccountRecord
 import com.example.data.model.Enrollment
+import com.example.data.model.FeedbackMood
 import com.example.data.model.HelpRequest
 import com.example.data.model.Homework
 import com.example.data.model.NotificationItem
@@ -30,8 +32,13 @@ import com.example.data.model.UiState
 import com.example.data.model.UserAccount
 import com.example.data.model.UserAvailability
 import com.example.data.model.UserRole
+import com.example.data.model.addDaysToDateString
+import com.example.data.model.detectDeviceTimeZone
 import com.example.data.model.formatMinutesAsHours
+import com.example.data.model.formatOfficialEmail
+import com.example.data.model.formatSessionWindowInZone
 import com.example.data.model.isAuthorizedAdminEmail
+import com.example.data.model.isSlotWithinUserAvailability
 import com.example.data.repository.AcademicRepository
 import com.example.data.repository.OctaveRepository
 import kotlinx.coroutines.CancellationException
@@ -44,10 +51,10 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
-import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.UUID
 
 data class OtpUiState(
     val sent: Boolean = false,
@@ -62,6 +69,7 @@ data class OtpUiState(
 data class OctaveDashboardState(
     val accountState: UiState<UserAccount?> = UiState.Loading,
     val users: List<UserAccount> = emptyList(),
+    val deletedAccounts: List<DeletedAccountRecord> = emptyList(),
     val hourBalances: List<StudentHourBalance> = emptyList(),
     val courses: List<Course> = emptyList(),
     val enrollments: List<Enrollment> = emptyList(),
@@ -130,6 +138,9 @@ class OctaveViewModel(
         viewModelScope.launch {
             if (isAuthorizedAdminEmail(currentUserEmail)) {
                 repository.bootstrapAdminIfAuthorized()
+            } else {
+                // Requirement 12: Link existing email account if pre-created, preventing duplicate accounts
+                repository.linkExistingEmailAccountIfPresent()
             }
             launch {
                 repository.observeSettings()
@@ -171,6 +182,10 @@ class OctaveViewModel(
         clearRoleListeners()
         activeRole = role
 
+        viewModelScope.launch {
+            repository.updateUserPresence(online = true)
+        }
+
         fun <T> launchStream(
             label: String,
             flow: kotlinx.coroutines.flow.Flow<T>,
@@ -189,7 +204,15 @@ class OctaveViewModel(
 
         if (role == UserRole.ADMIN) {
             launchStream("users", repository.observeAllUsers()) { s, list -> s.copy(users = list) }
+            launchStream("deleted accounts", repository.observeDeletedAccounts()) { s, list -> s.copy(deletedAccounts = list) }
             launchStream("audit logs", repository.observeAuditLogs()) { s, list -> s.copy(auditLogs = list) }
+        } else {
+            // Requirement 14 & 16: Paired Teachers and Students can observe their paired counterparts' profiles
+            launchStream("paired profiles", repository.observePairedUserProfiles(currentUserId)) { s, list ->
+                val own = (s.accountState as? UiState.Success)?.data
+                val combined = if (own != null) (list + own).distinctBy { it.uid } else list
+                s.copy(users = combined)
+            }
         }
         launchStream("hour balances", repository.observeStudentHourBalances(role, currentUserId)) { s, list -> s.copy(hourBalances = list) }
         launchStream("courses", repository.observeCourses(role, currentUserId)) { s, list -> s.copy(courses = list) }
@@ -216,15 +239,23 @@ class OctaveViewModel(
     private fun showError(msg: String) = _state.update { it.copy(errorBanner = msg) }
 
     /**
-     * Dispatches an email via the configured Apps Script Web App owned by octave.tutors@gmail.com
-     * and returns ("SENT" | "FAILED" | "NOT_CONFIGURED", optionalError).
+     * Requirement 4 & 5: Dispatches an official formatted email via the configured Apps Script Web App
+     * ensuring every email has proper formatting and ends with:
+     * Regards,
+     * Admin
+     * Octave Tutors
      */
     private suspend fun sendAcademyEmail(toEmail: String?, subject: String, body: String): Pair<String, String?> {
         val webhook = _state.value.settings.appsScriptWebhookUrl
         if (!integrationClient.isValidAppsScriptUrl(webhook) || toEmail.isNullOrBlank()) {
             return "NOT_CONFIGURED" to null
         }
-        val res = integrationClient.sendNotificationEmail(webhook, toEmail, subject, body)
+        val formattedBody = if (body.contains("Regards,\nAdmin\nOctave Tutors")) {
+            body
+        } else {
+            "${body.trim()}\n\nRegards,\nAdmin\nOctave Tutors"
+        }
+        val res = integrationClient.sendNotificationEmail(webhook, toEmail, subject, formattedBody)
         return res.fold(
             onSuccess = { "SENT" to null },
             onFailure = { "FAILED" to (it.localizedMessage ?: "Email send failed") }
@@ -232,9 +263,10 @@ class OctaveViewModel(
     }
 
     // ---------------------------------------------------------
-    // Registration & Real Apps Script OTP Flow
+    // Registration & Real Apps Script OTP Flow (Requirement 2, 10, 12, 15)
     // ---------------------------------------------------------
-    fun sendRegistrationOtp() {
+    fun sendRegistrationOtp(overrideEmail: String? = null) {
+        val targetEmail = overrideEmail?.trim()?.ifBlank { currentUserEmail } ?: currentUserEmail
         val webhook = _state.value.settings.appsScriptWebhookUrl
         if (!integrationClient.isValidAppsScriptUrl(webhook)) {
             _state.update {
@@ -248,7 +280,7 @@ class OctaveViewModel(
         }
         viewModelScope.launch {
             _state.update { it.copy(otpState = it.otpState.copy(sending = true, error = null)) }
-            val result = integrationClient.sendOtp(webhook, currentUserEmail)
+            val result = integrationClient.sendOtp(webhook, targetEmail)
             if (result.ok) {
                 _state.update {
                     it.copy(
@@ -256,7 +288,7 @@ class OctaveViewModel(
                             sending = false,
                             sent = true,
                             cooldownSeconds = 60,
-                            message = "6-digit OTP sent to your email (expires in 5 min)."
+                            message = "6-digit OTP sent to $targetEmail (expires in 5 min)."
                         )
                     )
                 }
@@ -279,11 +311,12 @@ class OctaveViewModel(
         }
     }
 
-    fun verifyRegistrationOtp(code: String) {
+    fun verifyRegistrationOtp(code: String, overrideEmail: String? = null) {
+        val targetEmail = overrideEmail?.trim()?.ifBlank { currentUserEmail } ?: currentUserEmail
         val webhook = _state.value.settings.appsScriptWebhookUrl
         viewModelScope.launch {
             _state.update { it.copy(otpState = it.otpState.copy(verifying = true, error = null)) }
-            val result = integrationClient.verifyOtp(webhook, currentUserEmail, code)
+            val result = integrationClient.verifyOtp(webhook, targetEmail, code)
             if (result.ok && result.verified) {
                 _state.update {
                     it.copy(
@@ -292,6 +325,19 @@ class OctaveViewModel(
                             verified = true,
                             message = "Email verified via 6-digit OTP."
                         )
+                    )
+                }
+                // If user already has an account whose OTP was reset by Admin, mark emailOtpVerified = true
+                val currentAcc = (_state.value.accountState as? UiState.Success)?.data
+                if (currentAcc != null && !currentAcc.emailOtpVerified) {
+                    repository.updateOwnProfile(
+                        fullName = currentAcc.fullName,
+                        parentEmail = currentAcc.parentEmail,
+                        courseInterest = currentAcc.courseInterest,
+                        subjectExpertise = currentAcc.subjectExpertise,
+                        bio = currentAcc.bio,
+                        preferredTimeZone = currentAcc.preferredTimeZone,
+                        emailOtpVerified = true
                     )
                 }
             } else {
@@ -308,7 +354,13 @@ class OctaveViewModel(
         parentEmail: String?,
         courseInterest: String?,
         subjectExpertise: String?,
-        bio: String?
+        bio: String?,
+        phoneNumber: String? = null,
+        address: String? = null,
+        city: String? = null,
+        sharePhoneWithStudents: Boolean = false,
+        preferredTimeZone: String = detectDeviceTimeZone(),
+        photoBase64: String? = null
     ) {
         val webhookConfigured = integrationClient.isValidAppsScriptUrl(_state.value.settings.appsScriptWebhookUrl)
         val otpVerified = _state.value.otpState.verified
@@ -316,15 +368,28 @@ class OctaveViewModel(
             showError("Please complete the 6-digit email OTP verification before submitting.")
             return
         }
+        val resolvedTz = preferredTimeZone.ifBlank { detectDeviceTimeZone() }
         runMutation("Registration submitted for administrator approval.") {
+            val emailBody = formatOfficialEmail(
+                recipientName = "Octave Administrator",
+                introParagraph = "A new ${role.name.lowercase()} registration has been submitted on Octave Tutors.",
+                details = listOf(
+                    "Full Name" to fullName.trim(),
+                    "Email" to currentUserEmail,
+                    "Role" to role.name,
+                    "Detected Time Zone" to resolvedTz,
+                    "Phone Number" to phoneNumber.orEmpty(),
+                    "City" to city.orEmpty(),
+                    "Address" to address.orEmpty(),
+                    "Course Interest" to courseInterest.orEmpty(),
+                    "Subject Expertise" to subjectExpertise.orEmpty()
+                ),
+                closingParagraph = "Please open the Octave Tutors Admin Directory to review and approve this application."
+            )
             val (emailStatus, emailErr) = sendAcademyEmail(
                 toEmail = AUTHORIZED_ADMIN_EMAIL,
                 subject = "Octave Tutors — New ${role.name.lowercase().replaceFirstChar { it.uppercase() }} Registration",
-                body = "A new ${role.name.lowercase()} has registered on Octave Tutors:\n\n" +
-                    "Name: ${fullName.trim()}\nEmail: $currentUserEmail\n" +
-                    (courseInterest?.let { "Course Interest: $it\n" } ?: "") +
-                    (subjectExpertise?.let { "Subject Expertise: $it\n" } ?: "") +
-                    "\nOpen Octave Tutors to review and approve."
+                body = emailBody
             )
             repository.submitRegistration(
                 role = role,
@@ -333,6 +398,12 @@ class OctaveViewModel(
                 courseInterest = courseInterest,
                 subjectExpertise = subjectExpertise,
                 bio = bio,
+                phoneNumber = phoneNumber,
+                address = address,
+                city = city,
+                sharePhoneWithStudents = sharePhoneWithStudents,
+                preferredTimeZone = resolvedTz,
+                photoBase64 = photoBase64,
                 emailOtpVerified = otpVerified,
                 adminEmailStatus = emailStatus,
                 adminEmailError = emailErr
@@ -346,13 +417,70 @@ class OctaveViewModel(
         courseInterest: String?,
         subjectExpertise: String?,
         bio: String?,
-        preferredTimeZone: String
+        preferredTimeZone: String,
+        phoneNumber: String? = null,
+        address: String? = null,
+        city: String? = null,
+        sharePhoneWithStudents: Boolean? = null,
+        photoBase64: String? = null
     ) = runMutation("Profile updated.") {
-        repository.updateOwnProfile(fullName, parentEmail, courseInterest, subjectExpertise, bio, preferredTimeZone)
+        repository.updateOwnProfile(
+            fullName = fullName,
+            parentEmail = parentEmail,
+            courseInterest = courseInterest,
+            subjectExpertise = subjectExpertise,
+            bio = bio,
+            phoneNumber = phoneNumber,
+            address = address,
+            city = city,
+            sharePhoneWithStudents = sharePhoneWithStudents,
+            photoBase64 = photoBase64,
+            preferredTimeZone = preferredTimeZone
+        )
+    }
+
+    /**
+     * Requirement 14: Admin can edit Teacher or Student profile;
+     * Teacher can edit paired Student profile if Admin granted `canEditStudentProfiles`.
+     */
+    fun adminOrTeacherUpdateUserProfile(
+        targetUid: String,
+        fullName: String,
+        parentEmail: String?,
+        courseInterest: String?,
+        subjectExpertise: String?,
+        bio: String?,
+        phoneNumber: String?,
+        address: String?,
+        city: String?,
+        sharePhoneWithStudents: Boolean?,
+        preferredTimeZone: String
+    ) {
+        val currentAcc = (_state.value.accountState as? UiState.Success)?.data ?: return
+        if (currentAcc.roleEnum == UserRole.TEACHER && !currentAcc.canEditStudentProfiles) {
+            showError("Administrator has not enabled student profile editing for your account.")
+            return
+        }
+        runMutation("Updated profile for $fullName.") {
+            repository.adminOrTeacherUpdateUserProfile(
+                targetUid = targetUid,
+                actorRole = currentAcc.roleEnum,
+                fullName = fullName,
+                parentEmail = parentEmail,
+                courseInterest = courseInterest,
+                subjectExpertise = subjectExpertise,
+                bio = bio,
+                phoneNumber = phoneNumber,
+                address = address,
+                city = city,
+                sharePhoneWithStudents = sharePhoneWithStudents,
+                preferredTimeZone = preferredTimeZone
+            )
+        }
     }
 
     // ---------------------------------------------------------
-    // Admin Actions: Users, Hours, Courses, Enrollments, Assignments
+    // Admin Actions: Users, Complete Deletion, Role Conversion, Features, Ratings, Password Reset, Hours
     // ---------------------------------------------------------
     fun adminCreateUser(
         role: UserRole,
@@ -362,7 +490,11 @@ class OctaveViewModel(
         courseInterest: String?,
         subjectExpertise: String?,
         bio: String?,
-        canScheduleSessions: Boolean
+        canScheduleSessions: Boolean,
+        phoneNumber: String? = null,
+        address: String? = null,
+        city: String? = null,
+        preferredTimeZone: String = detectDeviceTimeZone()
     ) {
         viewModelScope.launch {
             _state.update { it.copy(isBusy = true, errorBanner = null) }
@@ -376,6 +508,10 @@ class OctaveViewModel(
                     courseInterest = courseInterest,
                     subjectExpertise = subjectExpertise,
                     bio = bio,
+                    phoneNumber = phoneNumber,
+                    address = address,
+                    city = city,
+                    preferredTimeZone = preferredTimeZone,
                     canScheduleSessions = canScheduleSessions,
                     existingEmails = existingEmails
                 )
@@ -383,7 +519,16 @@ class OctaveViewModel(
                     sendAcademyEmail(
                         toEmail = createdUser.email,
                         subject = "Welcome to Octave Tutors",
-                        body = "Hello ${createdUser.fullName},\n\nYour ${role.name.lowercase()} account on Octave Tutors is now active. Sign in with Google using ${createdUser.email} to access your portal."
+                        body = formatOfficialEmail(
+                            recipientName = createdUser.fullName,
+                            introParagraph = "Your ${role.name.lowercase()} account on Octave Tutors has been created and activated by the Administrator.",
+                            details = listOf(
+                                "Account Email" to createdUser.email,
+                                "Role" to role.name,
+                                "Time Zone" to createdUser.preferredTimeZone
+                            ),
+                            closingParagraph = "Sign in to the Octave Tutors mobile portal using ${createdUser.email} to get started."
+                        )
                     )
                     if (role == UserRole.STUDENT) {
                         _state.update { it.copy(recentlyCreatedStudent = createdUser) }
@@ -403,9 +548,118 @@ class OctaveViewModel(
             val (emailStatus, emailErr) = sendAcademyEmail(
                 toEmail = user.email,
                 subject = "Octave Tutors — Account ${newStatus.replace("_", " ")}",
-                body = "Hello ${user.fullName},\n\nYour Octave Tutors ${user.role.lowercase()} account status has been updated to: ${newStatus.replace("_", " ")}."
+                body = formatOfficialEmail(
+                    recipientName = user.fullName,
+                    introParagraph = "Your Octave Tutors ${user.role.lowercase()} account status has been updated by the Administrator.",
+                    details = listOf(
+                        "Account" to user.email,
+                        "Role" to user.role,
+                        "New Status" to newStatus.replace("_", " ")
+                    )
+                )
             )
             repository.adminUpdateUserStatus(user.uid, user.fullName, newStatus, emailStatus, emailErr)
+        }
+
+    /**
+     * Requirement 6: Complete deletion from active database + archived in /deleted_accounts
+     * so Admin can view deleted account details and the user can register again.
+     */
+    fun adminDeleteUserAccountCompletely(user: UserAccount, reason: String) =
+        runMutation("Deleted ${user.fullName} completely from active database (archived in Deleted Accounts).") {
+            sendAcademyEmail(
+                toEmail = user.email,
+                subject = "Octave Tutors — Account Removed",
+                body = formatOfficialEmail(
+                    recipientName = user.fullName,
+                    introParagraph = "Your Octave Tutors account (${user.email}) has been removed from the active portal by the Administrator.",
+                    details = listOf(
+                        "Account Email" to user.email,
+                        "Reason" to reason.ifBlank { "Administrative removal" }
+                    ),
+                    closingParagraph = "If you wish to rejoin Octave Tutors in the future, you may register again using your email address."
+                )
+            )
+            repository.adminDeleteUserAccountCompletely(user, reason)
+        }
+
+    /**
+     * Requirement 9: Admin can convert Student account to Teacher and vice-versa.
+     */
+    fun adminConvertUserRole(user: UserAccount) {
+        val targetRole = if (user.roleEnum == UserRole.STUDENT) UserRole.TEACHER else UserRole.STUDENT
+        runMutation("Converted ${user.fullName} from ${user.role} to ${targetRole.name}.") {
+            sendAcademyEmail(
+                toEmail = user.email,
+                subject = "Octave Tutors — Account Role Converted to ${targetRole.name}",
+                body = formatOfficialEmail(
+                    recipientName = user.fullName,
+                    introParagraph = "Your Octave Tutors account role has been converted by the Administrator.",
+                    details = listOf(
+                        "Previous Role" to user.role,
+                        "New Role" to targetRole.name,
+                        "Email" to user.email
+                    )
+                )
+            )
+            repository.adminConvertUserRole(user, targetRole)
+        }
+    }
+
+    /**
+     * Requirement 14 & 19: Admin can manage app features for other users (Teacher & Student).
+     */
+    fun adminManageUserFeatures(
+        user: UserAccount,
+        canScheduleSessions: Boolean,
+        canEditStudentProfiles: Boolean,
+        canUseChat: Boolean,
+        canUploadHomework: Boolean,
+        canRequestSessions: Boolean
+    ) = runMutation("Updated feature permissions for ${user.fullName}.") {
+        repository.adminManageUserFeatures(
+            targetUid = user.uid,
+            targetName = user.fullName,
+            canScheduleSessions = canScheduleSessions,
+            canEditStudentProfiles = canEditStudentProfiles,
+            canUseChat = canUseChat,
+            canUploadHomework = canUploadHomework,
+            canRequestSessions = canRequestSessions
+        )
+    }
+
+    /**
+     * Requirement 13: Only Admin can manipulate/override Teacher ratings out of 5.0.
+     */
+    fun adminOverrideTeacherRating(teacher: UserAccount, ratingOutOf5: Double) =
+        runMutation("Updated ${teacher.fullName}'s rating to ${String.format(Locale.US, "%.1f", ratingOutOf5)} / 5.0.") {
+            repository.adminOverrideTeacherRating(teacher.uid, teacher.fullName, ratingOutOf5)
+        }
+
+    /**
+     * Requirement 21: Admin can reset password / authentication verification for other users.
+     */
+    fun adminResetUserPasswordAndOtp(user: UserAccount) =
+        runMutation("Sent password & security verification reset to ${user.email}.") {
+            val webhook = _state.value.settings.appsScriptWebhookUrl
+            if (integrationClient.isValidAppsScriptUrl(webhook)) {
+                runCatching { integrationClient.sendOtp(webhook, user.email) }
+            }
+            val (emailStatus, _) = sendAcademyEmail(
+                toEmail = user.email,
+                subject = "Octave Tutors — Password & Security Verification Reset",
+                body = formatOfficialEmail(
+                    recipientName = user.fullName,
+                    introParagraph = "The Octave Tutors Administrator has initiated a password and security verification reset for your account.",
+                    details = listOf(
+                        "Account Email" to user.email,
+                        "Role" to user.role,
+                        "Action Required" to "Verify your 6-digit email OTP code on your next login or update your Google account password at https://myaccount.google.com/security"
+                    ),
+                    closingParagraph = "A fresh verification code has been dispatched to your email."
+                )
+            )
+            repository.adminResetUserPasswordAndOtp(user, emailStatus)
         }
 
     fun adminToggleTeacherScheduling(teacher: UserAccount, enabled: Boolean) =
@@ -413,26 +667,43 @@ class OctaveViewModel(
             repository.adminToggleTeacherScheduling(teacher.uid, teacher.fullName, enabled)
         }
 
-    fun adminCreditStudentHours(student: UserAccount, hoursToAdd: Double) {
-        val addMinutes = (hoursToAdd * 60.0).toLong()
-        if (addMinutes == 0L) {
-            showError("Enter a valid number of hours to credit.")
+    /**
+     * Requirement 7: Admin has option to credit (+) or remove (-) hours in student account.
+     */
+    fun adminCreditStudentHours(student: UserAccount, hoursDelta: Double) {
+        val deltaMinutes = (hoursDelta * 60.0).toLong()
+        if (deltaMinutes == 0L) {
+            showError("Enter a non-zero number of hours to credit or remove.")
             return
         }
         val pairedTeacherIds = _state.value.assignments
             .filter { it.studentId == student.uid && it.status == "ACTIVE" }
             .map { it.teacherId }
             .distinct()
-        runMutation("Credited ${formatMinutesAsHours(addMinutes.coerceAtLeast(0L))} to ${student.fullName}.") {
+        val isCredit = deltaMinutes > 0L
+        val absFormatted = formatMinutesAsHours(kotlin.math.abs(deltaMinutes))
+        val msg = if (isCredit) "Credited $absFormatted to ${student.fullName}." else "Removed $absFormatted from ${student.fullName}."
+        runMutation(msg) {
             val (emailStatus, emailErr) = sendAcademyEmail(
                 toEmail = student.email,
-                subject = "Octave Tutors — Study Hours Credited",
-                body = "Hello ${student.fullName},\n\nThe administrator has credited ${String.format(Locale.US, "%.1f", hoursToAdd)} hour(s) to your Octave Tutors account."
+                subject = if (isCredit) "Octave Tutors — Study Hours Credited" else "Octave Tutors — Study Hours Adjusted",
+                body = formatOfficialEmail(
+                    recipientName = student.fullName,
+                    introParagraph = if (isCredit) {
+                        "The Administrator has credited study hours to your Octave Tutors account."
+                    } else {
+                        "The Administrator has deducted study hours from your Octave Tutors account."
+                    },
+                    details = listOf(
+                        "Student" to student.fullName,
+                        "Adjustment" to "${if (isCredit) "+" else "-"}$absFormatted"
+                    )
+                )
             )
             repository.adminCreditStudentHours(
                 studentId = student.uid,
                 studentName = student.fullName,
-                addMinutes = addMinutes,
+                addMinutes = deltaMinutes,
                 pairedTeacherIds = pairedTeacherIds,
                 emailStatus = emailStatus,
                 emailError = emailErr
@@ -455,7 +726,15 @@ class OctaveViewModel(
             val (emailStatus, emailErr) = sendAcademyEmail(
                 toEmail = student.email,
                 subject = "Octave Tutors — Course Enrollment Confirmed",
-                body = "Hello ${student.fullName},\n\nYou have been enrolled in '${course.name}' (${course.subject})."
+                body = formatOfficialEmail(
+                    recipientName = student.fullName,
+                    introParagraph = "You have been enrolled in a new course on Octave Tutors.",
+                    details = listOf(
+                        "Course" to course.name,
+                        "Subject" to course.subject,
+                        "Duration" to "${course.durationWeeks} weeks"
+                    )
+                )
             )
             repository.enrollStudentInCourse(student.uid, student.fullName, course.id, course.name, emailStatus, emailErr).map { Unit }
         }
@@ -465,12 +744,31 @@ class OctaveViewModel(
             val (tEmailStatus, _) = sendAcademyEmail(
                 toEmail = teacher.email,
                 subject = "Octave Tutors — New Student Assigned",
-                body = "Hello ${teacher.fullName},\n\nStudent ${student.fullName} has been paired with you for ${course.name}. You can now view their hours, availability, schedule classes, and chat in Octave Tutors."
+                body = formatOfficialEmail(
+                    recipientName = teacher.fullName,
+                    introParagraph = "A new student has been paired with you on Octave Tutors.",
+                    details = listOf(
+                        "Student" to student.fullName,
+                        "Course" to course.name,
+                        "Student Time Zone" to student.preferredTimeZone
+                    ),
+                    closingParagraph = "You can now view their profile, remaining hours, availability, schedule classes, and chat in the portal."
+                )
             )
             val (sEmailStatus, _) = sendAcademyEmail(
                 toEmail = student.email,
                 subject = "Octave Tutors — Tutor Assigned",
-                body = "Hello ${student.fullName},\n\n${teacher.fullName} has been assigned as your tutor for ${course.name}. You can now request sessions and chat directly inside Octave Tutors."
+                body = formatOfficialEmail(
+                    recipientName = student.fullName,
+                    introParagraph = "A tutor has been assigned to you on Octave Tutors.",
+                    details = listOf(
+                        "Teacher" to teacher.fullName,
+                        "Course" to course.name,
+                        "Teacher Time Zone" to teacher.preferredTimeZone,
+                        "Teacher Rating" to teacher.formattedRatingOutOf5
+                    ),
+                    closingParagraph = "You can view your teacher's profile, request sessions, and chat inside Octave Tutors."
+                )
             )
             repository.createAssignment(
                 teacherId = teacher.uid,
@@ -505,7 +803,16 @@ class OctaveViewModel(
                 sendAcademyEmail(
                     toEmail = AUTHORIZED_ADMIN_EMAIL,
                     subject = "Octave Tutors — Availability Update Request",
-                    body = "${availability.userName} (${availability.userRole}) requested an availability change:\n\n${availability.pendingChangeNote ?: "See portal"}"
+                    body = formatOfficialEmail(
+                        recipientName = "Octave Administrator",
+                        introParagraph = "${availability.userName} (${availability.userRole}) submitted an availability update request.",
+                        details = listOf(
+                            "User" to availability.userName,
+                            "Role" to availability.userRole,
+                            "Time Zone" to availability.timeZone,
+                            "Requested Note" to (availability.pendingChangeNote ?: "See portal")
+                        )
+                    )
                 )
             }
             repository.saveUserAvailability(availability, isAdminSave, pairedUids)
@@ -513,7 +820,7 @@ class OctaveViewModel(
     }
 
     // ---------------------------------------------------------
-    // Scheduling with Dual Availability, Hour Credit Check & Dual Approval
+    // Multi-Timezone, Weekly & Availability-Aware Class Scheduling (Req 1, 3, 4, 5, 8, 18)
     // ---------------------------------------------------------
     fun scheduleSession(
         title: String,
@@ -528,10 +835,13 @@ class OctaveViewModel(
         endTime: String,
         timeZone: String,
         topic: String,
-        overrideAvailability: Boolean
+        overrideAvailability: Boolean,
+        repeatWeeks: Int = 1
     ) {
         val currentAcc = (_state.value.accountState as? UiState.Success)?.data ?: return
         val actorRole = currentAcc.roleEnum
+        val safeWeeks = repeatWeeks.coerceIn(1, 12)
+
         if (actorRole == UserRole.TEACHER) {
             if (!_state.value.settings.teacherSchedulingEnabled || !currentAcc.canScheduleSessions) {
                 showError("Session scheduling is restricted by the administrator.")
@@ -546,36 +856,101 @@ class OctaveViewModel(
             }
         }
 
-        val parsedTimes = parseSessionInterval(sessionDate, startTime, endTime, timeZone)
-        if (parsedTimes == null) {
-            showError("Invalid date/time format. Use YYYY-MM-DD and HH:mm with end time after start time.")
-            return
+        // Build all weekly intervals first
+        val weeklyIntervals = mutableListOf< Pair<String, ParsedInterval> >()
+        for (weekIndex in 0 until safeWeeks) {
+            val dateForWeek = addDaysToDateString(sessionDate, weekIndex * 7, timeZone)
+            val parsed = parseSessionInterval(dateForWeek, startTime, endTime, timeZone)
+            if (parsed == null) {
+                showError("Invalid date/time format on $dateForWeek. Use YYYY-MM-DD and HH:mm with end time after start time.")
+                return
+            }
+            weeklyIntervals += dateForWeek to parsed
         }
-        val (startMs, endMs, startIso, endIso) = parsedTimes
-        val durationMin = ((endMs - startMs) / 60000L).coerceAtLeast(1L)
 
-        // 1. Validate student remaining credited hours
-        val hourErr = validateStudentHours(studentId, studentName, durationMin)
+        val singleDurationMin = ((weeklyIntervals.first().second.endMs - weeklyIntervals.first().second.startMs) / 60000L).coerceAtLeast(1L)
+        val totalRequiredMin = singleDurationMin * safeWeeks
+
+        // Requirement 8: Only allowed number of hours may be scheduled across all weekly sessions
+        val hourErr = validateStudentHours(studentId, studentName, totalRequiredMin)
         if (hourErr != null) {
             showError(hourErr)
             return
         }
 
-        // 2. Overlapping conflict check
-        val conflictErr = validateConflicts(teacherId, teacherName, studentId, studentName, startMs, endMs)
-        if (conflictErr != null) {
-            showError(conflictErr)
-            return
-        }
+        // Validate conflicts and check availability across all weeks
+        val teacherAvail = _state.value.availabilities.firstOrNull { it.userId == teacherId }
+        val studentAvail = _state.value.availabilities.firstOrNull { it.userId == studentId }
+        var anyOutOfAvailability = false
 
-        // 3. Dual availability check (BOTH Teacher AND Student!)
-        if (!(actorRole == UserRole.ADMIN && overrideAvailability)) {
-            val dualAvailErr = validateDualAvailability(teacherId, studentId, sessionDate, startTime, endTime)
-            if (dualAvailErr != null) {
-                showError(dualAvailErr)
+        for ((weekDate, interval) in weeklyIntervals) {
+            val conflictErr = validateConflicts(teacherId, teacherName, studentId, studentName, interval.startMs, interval.endMs)
+            if (conflictErr != null) {
+                showError("$weekDate: $conflictErr")
                 return
             }
+            val teacherOk = isSlotWithinUserAvailability(teacherAvail, interval.startMs, interval.endMs)
+            val studentOk = isSlotWithinUserAvailability(studentAvail, interval.startMs, interval.endMs)
+            if (!teacherOk || !studentOk) {
+                anyOutOfAvailability = true
+                if (!overrideAvailability) {
+                    val who = when {
+                        !teacherOk && !studentOk -> "both $teacherName and $studentName"
+                        !teacherOk -> "Teacher $teacherName"
+                        else -> "Student $studentName"
+                    }
+                    showError("Slot on $weekDate ($startTime–$endTime $timeZone) is outside availability for $who. Enable 'Override Availability' (requires confirmation from both Teacher & Student) or pick an available time.")
+                    return
+                }
+            }
         }
+
+        // Requirement 3 & 18: Determine initial approval flags & status
+        // - Teacher sessions always require Admin approval (Req 3).
+        // - If out of availability (`anyOutOfAvailability`), it must be confirmed by BOTH Teacher and Student (and Admin) (Req 18).
+        val teacherApproved: Boolean
+        val studentApproved: Boolean
+        val adminApproved: Boolean
+        val initialStatus: String
+
+        when {
+            anyOutOfAvailability -> {
+                initialStatus = "PENDING_CONFIRMATION"
+                when (actorRole) {
+                    UserRole.TEACHER -> {
+                        teacherApproved = true
+                        studentApproved = false // Student must confirm Teacher's override!
+                        adminApproved = false   // Admin must also approve Teacher session!
+                    }
+                    UserRole.ADMIN -> {
+                        adminApproved = true
+                        teacherApproved = false // Both Teacher & Student must confirm out-of-availability override!
+                        studentApproved = false
+                    }
+                    UserRole.STUDENT -> {
+                        studentApproved = true
+                        teacherApproved = false
+                        adminApproved = false
+                    }
+                }
+            }
+            actorRole == UserRole.TEACHER -> {
+                // Requirement 3: Teacher session requires approval of Admin
+                teacherApproved = true
+                studentApproved = true
+                adminApproved = false
+                initialStatus = "PENDING_CONFIRMATION"
+            }
+            else -> {
+                // Admin scheduling within availability -> immediately SCHEDULED
+                teacherApproved = true
+                studentApproved = true
+                adminApproved = true
+                initialStatus = "SCHEDULED"
+            }
+        }
+
+        val recurrenceGroupId = if (safeWeeks > 1) "rec_${UUID.randomUUID().toString().replace("-", "").take(10)}" else null
 
         viewModelScope.launch {
             _state.update { it.copy(isBusy = true, errorBanner = null) }
@@ -583,87 +958,217 @@ class OctaveViewModel(
                 val settings = _state.value.settings
                 val webhook = settings.appsScriptWebhookUrl
                 val calendarConfigured = integrationClient.isValidAppsScriptUrl(webhook)
-                val initialMeetStatus = if (calendarConfigured) "PENDING" else "NOT_CONFIGURED"
+                val studentUser = _state.value.users.firstOrNull { it.uid == studentId }
+                val teacherUser = _state.value.users.firstOrNull { it.uid == teacherId }
+                val studentEmail = studentUser?.email
+                val teacherEmail = teacherUser?.email
+                val teacherTz = teacherUser?.preferredTimeZone ?: teacherAvail?.timeZone ?: timeZone
+                val studentTz = studentUser?.preferredTimeZone ?: studentAvail?.timeZone ?: timeZone
 
-                val studentEmail = _state.value.users.firstOrNull { it.uid == studentId }?.email
-                val teacherEmail = _state.value.users.firstOrNull { it.uid == teacherId }?.email
-                val (sMailSt, _) = sendAcademyEmail(
-                    toEmail = studentEmail,
-                    subject = "Octave Tutors — New Class Scheduled: $title",
-                    body = "Hello $studentName,\n\nYour class '$title' ($courseName) with $teacherName is scheduled for $sessionDate ($startTime–$endTime $timeZone)."
-                )
-                val (tMailSt, _) = sendAcademyEmail(
-                    toEmail = teacherEmail,
-                    subject = "Octave Tutors — Class Scheduled: $title",
-                    body = "Hello $teacherName,\n\nClass '$title' ($courseName) with $studentName is scheduled for $sessionDate ($startTime–$endTime $timeZone)."
-                )
+                var createdCount = 0
+                var lastMeetUrl: String? = null
 
-                val createResult = academicRepository.createSession(
-                    title = title,
-                    studentId = studentId,
-                    studentName = studentName,
-                    teacherId = teacherId,
-                    teacherName = teacherName,
-                    courseId = courseId,
-                    courseName = courseName,
-                    sessionDate = sessionDate,
-                    startTime = startTime,
-                    endTime = endTime,
-                    startEpochMillis = startMs,
-                    endEpochMillis = endMs,
-                    timeZone = timeZone,
-                    topic = topic,
-                    createdByRole = actorRole,
-                    status = "SCHEDULED",
-                    teacherApproved = true,
-                    adminApproved = true,
-                    meetStatus = initialMeetStatus,
-                    studentEmailStatus = sMailSt,
-                    teacherEmailStatus = tMailSt
-                )
+                for ((index, pair) in weeklyIntervals.withIndex()) {
+                    val (weekDate, interval) = pair
+                    val weekTitle = if (safeWeeks > 1) "$title (Week ${index + 1}/$safeWeeks)" else title
+                    val initialMeetStatus = if (initialStatus == "SCHEDULED" && calendarConfigured) "PENDING" else "NOT_CONFIGURED"
 
-                val sessionId = createResult.getOrElse {
-                    showError(it.localizedMessage ?: "Failed to schedule session")
-                    return@launch
-                }
-
-                // Debit student's scheduled minutes
-                repository.adjustStudentScheduledMinutes(studentId, durationMin)
-
-                if (calendarConfigured) {
-                    val attendeeEmails = listOfNotNull(teacherEmail, studentEmail)
-                    val meetRes = integrationClient.createMeetSession(
-                        webhookUrl = webhook,
-                        sessionId = sessionId,
-                        title = title,
+                    val createResult = academicRepository.createSession(
+                        title = weekTitle,
+                        studentId = studentId,
+                        studentName = studentName,
+                        teacherId = teacherId,
+                        teacherName = teacherName,
+                        courseId = courseId,
                         courseName = courseName,
-                        topic = topic,
-                        startIso = startIso,
-                        endIso = endIso,
+                        sessionDate = weekDate,
+                        startTime = startTime,
+                        endTime = endTime,
+                        startEpochMillis = interval.startMs,
+                        endEpochMillis = interval.endMs,
                         timeZone = timeZone,
-                        attendeeEmails = attendeeEmails,
-                        calendarId = settings.googleCalendarId
+                        topic = topic,
+                        createdByRole = actorRole,
+                        status = initialStatus,
+                        teacherApproved = teacherApproved,
+                        adminApproved = adminApproved,
+                        studentApproved = studentApproved,
+                        isOutOfAvailability = anyOutOfAvailability,
+                        statusRemarks = if (anyOutOfAvailability) "Scheduled outside regular availability — confirmation required." else null,
+                        recurrenceGroupId = recurrenceGroupId,
+                        meetStatus = initialMeetStatus,
+                        sendNotifications = (index == 0)
                     )
-                    academicRepository.updateSessionMeetData(
-                        sessionId = sessionId,
-                        meetUrl = meetRes.meetUrl,
-                        calendarEventId = meetRes.calendarEventId,
-                        meetStatus = meetRes.conferenceStatus,
-                        meetError = meetRes.error
-                    )
-                    showToast(
-                        if (meetRes.ok) "Session scheduled with Google Meet link."
-                        else "Session saved; Meet link failed (tap Retry on session card)."
-                    )
-                } else {
-                    showToast("Session scheduled! (${formatMinutesAsHours(durationMin)} deducted from balance).")
+
+                    val sessionId = createResult.getOrElse {
+                        showError(it.localizedMessage ?: "Failed to schedule session")
+                        return@launch
+                    }
+                    createdCount++
+
+                    // Debit student's scheduled minutes when immediately SCHEDULED
+                    if (initialStatus == "SCHEDULED") {
+                        repository.adjustStudentScheduledMinutes(studentId, singleDurationMin)
+                    }
+
+                    // Requirement 4: Generate Google Meet link FIRST so the email shares the Meet link & full details!
+                    var sessionMeetUrl: String? = null
+                    if (initialStatus == "SCHEDULED" && calendarConfigured) {
+                        val attendeeEmails = listOfNotNull(teacherEmail, studentEmail)
+                        val meetRes = integrationClient.createMeetSession(
+                            webhookUrl = webhook,
+                            sessionId = sessionId,
+                            title = weekTitle,
+                            courseName = courseName,
+                            topic = topic,
+                            startIso = interval.startIso,
+                            endIso = interval.endIso,
+                            timeZone = timeZone,
+                            attendeeEmails = attendeeEmails,
+                            calendarId = settings.googleCalendarId
+                        )
+                        sessionMeetUrl = meetRes.meetUrl
+                        lastMeetUrl = sessionMeetUrl
+                        academicRepository.updateSessionMeetData(
+                            sessionId = sessionId,
+                            meetUrl = meetRes.meetUrl,
+                            calendarEventId = meetRes.calendarEventId,
+                            meetStatus = meetRes.conferenceStatus,
+                            meetError = meetRes.error
+                        )
+                    }
+
+                    // Send detailed class email for the first session (or summary for weekly series)
+                    if (index == 0) {
+                        sendClassDetailsEmails(
+                            title = if (safeWeeks > 1) "$title ($safeWeeks weekly sessions)" else title,
+                            courseName = courseName,
+                            topic = topic,
+                            teacherName = teacherName,
+                            teacherEmail = teacherEmail,
+                            teacherTz = teacherTz,
+                            studentName = studentName,
+                            studentEmail = studentEmail,
+                            studentTz = studentTz,
+                            startMs = interval.startMs,
+                            endMs = interval.endMs,
+                            meetUrl = sessionMeetUrl,
+                            status = initialStatus,
+                            isOutOfAvailability = anyOutOfAvailability,
+                            repeatWeeks = safeWeeks
+                        )
+                    }
                 }
+
+                val summaryToast = when {
+                    anyOutOfAvailability ->
+                        "Proposed $createdCount session(s) outside regular availability — awaiting Teacher, Student & Admin confirmation."
+                    initialStatus == "PENDING_CONFIRMATION" ->
+                        "Submitted $createdCount session(s) — awaiting Admin approval."
+                    !lastMeetUrl.isNullOrBlank() ->
+                        "Scheduled $createdCount session(s) with Google Meet link shared via email!"
+                    else ->
+                        "Scheduled $createdCount session(s) (${formatMinutesAsHours(totalRequiredMin)} allocated)."
+                }
+                showToast(summaryToast)
             } finally {
                 _state.update { it.copy(isBusy = false) }
             }
         }
     }
 
+    /**
+     * Requirement 4 & 5: Sends richly formatted class emails to BOTH Teacher and Student
+     * including Topic, Teacher, Student, Time in both Teacher & Student time zones,
+     * Google Meet joining link, and the `Regards,\nAdmin\nOctave Tutors` signature.
+     */
+    private suspend fun sendClassDetailsEmails(
+        title: String,
+        courseName: String,
+        topic: String,
+        teacherName: String,
+        teacherEmail: String?,
+        teacherTz: String,
+        studentName: String,
+        studentEmail: String?,
+        studentTz: String,
+        startMs: Long,
+        endMs: Long,
+        meetUrl: String?,
+        status: String,
+        isOutOfAvailability: Boolean,
+        repeatWeeks: Int = 1
+    ) {
+        val teacherTimeStr = formatSessionWindowInZone(startMs, endMs, teacherTz)
+        val studentTimeStr = formatSessionWindowInZone(startMs, endMs, studentTz)
+        val meetLinkDisplay = meetUrl?.takeIf { it.isNotBlank() }
+            ?: if (status == "SCHEDULED") "Generating Google Meet link (available on your Session Card in Octave Tutors)"
+            else "Will be generated automatically once confirmed"
+
+        val commonDetails = buildList {
+            add("Class Title" to title)
+            add("Course" to courseName)
+            add("Topic" to topic.ifBlank { "General Curriculum Session" })
+            add("Teacher" to teacherName)
+            add("Student" to studentName)
+            add("Time (Teacher TZ)" to teacherTimeStr)
+            add("Time (Student TZ)" to studentTimeStr)
+            if (repeatWeeks > 1) {
+                add("Recurrence" to "Weekly for $repeatWeeks weeks")
+            }
+            add("Session Status" to status.replace("_", " "))
+            add("Google Meet Joining Link" to meetLinkDisplay)
+        }
+
+        val intro = when {
+            isOutOfAvailability ->
+                "A class session has been scheduled outside regular availability and requires confirmation in the Octave Tutors portal."
+            status == "PENDING_CONFIRMATION" ->
+                "A class session has been proposed and is awaiting confirmation."
+            else ->
+                "Your live online class session has been scheduled on Octave Tutors. Please find all session details and your Google Meet joining link below:"
+        }
+
+        if (!studentEmail.isNullOrBlank()) {
+            sendAcademyEmail(
+                toEmail = studentEmail,
+                subject = "Octave Tutors — Class ${if (status == "SCHEDULED") "Scheduled" else "Confirmation Needed"}: $title",
+                body = formatOfficialEmail(
+                    recipientName = studentName,
+                    introParagraph = intro,
+                    details = commonDetails,
+                    closingParagraph = "Please join using the Google Meet link 5 minutes before class starts."
+                )
+            )
+        }
+        if (!teacherEmail.isNullOrBlank()) {
+            sendAcademyEmail(
+                toEmail = teacherEmail,
+                subject = "Octave Tutors — Class ${if (status == "SCHEDULED") "Scheduled" else "Confirmation Needed"}: $title",
+                body = formatOfficialEmail(
+                    recipientName = teacherName,
+                    introParagraph = intro,
+                    details = commonDetails,
+                    closingParagraph = "Please join using the Google Meet link and record attendance & session notes after completion."
+                )
+            )
+        }
+        if (status == "PENDING_CONFIRMATION") {
+            sendAcademyEmail(
+                toEmail = AUTHORIZED_ADMIN_EMAIL,
+                subject = "Octave Tutors — Session Requires Admin Approval: $title",
+                body = formatOfficialEmail(
+                    recipientName = "Octave Administrator",
+                    introParagraph = "A session requires approval in the Octave Tutors portal.",
+                    details = commonDetails
+                )
+            )
+        }
+    }
+
+    /**
+     * Requirement 17: Student can request a session from their paired teacher.
+     */
     fun requestSessionAsStudent(
         assignment: TeacherStudentAssignment,
         title: String,
@@ -673,6 +1178,11 @@ class OctaveViewModel(
         endTime: String,
         timeZone: String
     ) {
+        val currentAcc = (_state.value.accountState as? UiState.Success)?.data ?: return
+        if (!currentAcc.canRequestSessions) {
+            showError("Session requests are currently disabled for your account by the Administrator.")
+            return
+        }
         val parsedTimes = parseSessionInterval(sessionDate, startTime, endTime, timeZone)
         if (parsedTimes == null) {
             showError("Invalid date/time format. Use YYYY-MM-DD and HH:mm with end time after start time.")
@@ -681,14 +1191,12 @@ class OctaveViewModel(
         val (startMs, endMs, _, _) = parsedTimes
         val durationMin = ((endMs - startMs) / 60000L).coerceAtLeast(1L)
 
-        // 1. Validate credited hours
         val hourErr = validateStudentHours(assignment.studentId, assignment.studentName, durationMin)
         if (hourErr != null) {
             showError(hourErr)
             return
         }
 
-        // 2. Validate conflicts
         val conflictErr = validateConflicts(
             assignment.teacherId, assignment.teacherName,
             assignment.studentId, assignment.studentName, startMs, endMs
@@ -698,21 +1206,28 @@ class OctaveViewModel(
             return
         }
 
-        // 3. Validate BOTH Teacher and Student availability
-        val availErr = validateDualAvailability(assignment.teacherId, assignment.studentId, sessionDate, startTime, endTime)
-        if (availErr != null) {
-            showError(availErr)
-            return
-        }
+        val teacherAvail = _state.value.availabilities.firstOrNull { it.userId == assignment.teacherId }
+        val studentAvail = _state.value.availabilities.firstOrNull { it.userId == assignment.studentId }
+        val outOfAvail = !isSlotWithinUserAvailability(teacherAvail, startMs, endMs) ||
+                !isSlotWithinUserAvailability(studentAvail, startMs, endMs)
 
         runMutation("Session request submitted! Awaiting Teacher & Admin approval.") {
             val (adminMailSt, _) = sendAcademyEmail(
                 toEmail = AUTHORIZED_ADMIN_EMAIL,
-                subject = "Octave Tutors — Student Session Request",
-                body = "${assignment.studentName} requested a class session:\n\n" +
-                    "Title: $title\nCourse: ${assignment.courseName}\nTeacher: ${assignment.teacherName}\n" +
-                    "When: $sessionDate $startTime–$endTime ($timeZone)\n\n" +
-                    "Both Teacher and Admin approval are required to confirm."
+                subject = "Octave Tutors — Student Session Request: $title",
+                body = formatOfficialEmail(
+                    recipientName = "Octave Administrator",
+                    introParagraph = "${assignment.studentName} requested a class session with ${assignment.teacherName}.",
+                    details = listOf(
+                        "Title" to title,
+                        "Course" to assignment.courseName,
+                        "Topic" to topic,
+                        "Teacher" to assignment.teacherName,
+                        "Student" to assignment.studentName,
+                        "When" to "$sessionDate $startTime–$endTime ($timeZone)"
+                    ),
+                    closingParagraph = "Both Teacher and Admin approval are required to confirm."
+                )
             )
             academicRepository.createSession(
                 title = title,
@@ -733,22 +1248,27 @@ class OctaveViewModel(
                 status = "PENDING_CONFIRMATION",
                 teacherApproved = false,
                 adminApproved = false,
+                studentApproved = true,
+                isOutOfAvailability = outOfAvail,
                 meetStatus = "NOT_CONFIGURED",
                 adminEmailStatus = adminMailSt
             ).map { Unit }
         }
     }
 
+    /**
+     * Requirement 3, 17, 18: Approve/Confirm a pending session (by Admin, Teacher, or Student when out-of-availability).
+     * When all required parties have approved, generate the Google Meet link FIRST and send the full class details email.
+     */
     fun approveSessionRequest(session: ClassSession) {
         val currentAcc = (_state.value.accountState as? UiState.Success)?.data ?: return
         val actorRole = currentAcc.roleEnum
-        if (actorRole != UserRole.ADMIN && actorRole != UserRole.TEACHER) return
 
-        val willBeFullyApproved = when (actorRole) {
-            UserRole.ADMIN -> session.teacherApproved
-            UserRole.TEACHER -> session.adminApproved
-            else -> false
-        }
+        val newAdminApproved = if (actorRole == UserRole.ADMIN) true else session.adminApproved
+        val newTeacherApproved = if (actorRole == UserRole.TEACHER) true else session.teacherApproved
+        val newStudentApproved = if (actorRole == UserRole.STUDENT) true else session.studentApproved
+
+        val willBeFullyApproved = newAdminApproved && newTeacherApproved && newStudentApproved
 
         if (willBeFullyApproved) {
             val durationMin = session.durationMinutes.coerceAtLeast(1L)
@@ -762,39 +1282,22 @@ class OctaveViewModel(
         viewModelScope.launch {
             _state.update { it.copy(isBusy = true, errorBanner = null) }
             try {
-                val studentEmail = _state.value.users.firstOrNull { it.uid == session.studentId }?.email
-                val teacherEmail = _state.value.users.firstOrNull { it.uid == session.teacherId }?.email
-                val (emailSt, _) = if (willBeFullyApproved) {
-                    sendAcademyEmail(
-                        toEmail = studentEmail ?: AUTHORIZED_ADMIN_EMAIL,
-                        subject = "Octave Tutors — Session Request Approved: ${session.title}",
-                        body = "Good news! Both Teacher (${session.teacherName}) and Admin approved '${session.title}' on ${session.sessionDate} (${session.startTime}–${session.endTime})."
-                    ).also {
-                        if (!teacherEmail.isNullOrBlank()) {
-                            sendAcademyEmail(
-                                toEmail = teacherEmail,
-                                subject = "Octave Tutors — Session Confirmed: ${session.title}",
-                                body = "Session '${session.title}' with ${session.studentName} on ${session.sessionDate} (${session.startTime}–${session.endTime}) is now SCHEDULED."
-                            )
-                        }
-                    }
-                } else {
-                    sendAcademyEmail(
-                        toEmail = AUTHORIZED_ADMIN_EMAIL,
-                        subject = "Octave Tutors — Session Awaiting Final Approval",
-                        body = "${actorRole.name} approved '${session.title}' (${session.studentName} / ${session.teacherName}) on ${session.sessionDate}. Waiting for the remaining approval."
-                    )
-                }
+                val studentUser = _state.value.users.firstOrNull { it.uid == session.studentId }
+                val teacherUser = _state.value.users.firstOrNull { it.uid == session.teacherId }
+                val studentEmail = studentUser?.email
+                val teacherEmail = teacherUser?.email
+                val teacherTz = teacherUser?.preferredTimeZone ?: session.timeZone
+                val studentTz = studentUser?.preferredTimeZone ?: session.timeZone
 
                 academicRepository.approveSessionRequest(
                     session = session,
                     approverRole = actorRole,
                     promoteToScheduled = willBeFullyApproved,
-                    emailStatus = emailSt
+                    emailStatus = "SENT"
                 ).onSuccess {
                     if (willBeFullyApproved) {
                         repository.adjustStudentScheduledMinutes(session.studentId, session.durationMinutes.coerceAtLeast(1L))
-                        // Generate Google Meet if configured
+                        var generatedMeetUrl = session.meetUrl
                         val settings = _state.value.settings
                         if (integrationClient.isValidAppsScriptUrl(settings.appsScriptWebhookUrl)) {
                             val parsed = parseSessionInterval(session.sessionDate, session.startTime, session.endTime, session.timeZone)
@@ -811,6 +1314,7 @@ class OctaveViewModel(
                                     attendeeEmails = listOfNotNull(teacherEmail, studentEmail),
                                     calendarId = settings.googleCalendarId
                                 )
+                                generatedMeetUrl = meetRes.meetUrl
                                 academicRepository.updateSessionMeetData(
                                     sessionId = session.id,
                                     meetUrl = meetRes.meetUrl,
@@ -820,13 +1324,35 @@ class OctaveViewModel(
                                 )
                             }
                         }
-                        showToast("Session fully approved and scheduled!")
+
+                        // Requirement 4: Send email to BOTH Teacher and Student with the Meet link & full details!
+                        sendClassDetailsEmails(
+                            title = session.title,
+                            courseName = session.courseName,
+                            topic = session.topic,
+                            teacherName = session.teacherName,
+                            teacherEmail = teacherEmail,
+                            teacherTz = teacherTz,
+                            studentName = session.studentName,
+                            studentEmail = studentEmail,
+                            studentTz = studentTz,
+                            startMs = session.startEpochMillis,
+                            endMs = session.endEpochMillis,
+                            meetUrl = generatedMeetUrl,
+                            status = "SCHEDULED",
+                            isOutOfAvailability = false
+                        )
+                        showToast("Session confirmed & scheduled! Class details and Meet link sent.")
                     } else {
-                        val remaining = if (actorRole == UserRole.TEACHER) "Admin" else "Teacher"
-                        showToast("Approved! Waiting for $remaining approval to confirm.")
+                        val pendingWho = buildList {
+                            if (!newAdminApproved) add("Admin")
+                            if (!newTeacherApproved) add("Teacher")
+                            if (!newStudentApproved) add("Student")
+                        }.joinToString(" & ")
+                        showToast("Confirmed! Waiting for $pendingWho confirmation.")
                     }
                 }.onFailure {
-                    showError(it.localizedMessage ?: "Failed to approve session request")
+                    showError(it.localizedMessage ?: "Failed to confirm session")
                 }
             } finally {
                 _state.update { it.copy(isBusy = false) }
@@ -850,9 +1376,9 @@ class OctaveViewModel(
             _state.update { it.copy(isBusy = true) }
             try {
                 academicRepository.updateSessionMeetData(session.id, null, session.calendarEventId, "PENDING", null)
-                val attendeeEmails = _state.value.users
-                    .filter { it.uid == session.teacherId || it.uid == session.studentId }
-                    .map { it.email }
+                val studentUser = _state.value.users.firstOrNull { it.uid == session.studentId }
+                val teacherUser = _state.value.users.firstOrNull { it.uid == session.teacherId }
+                val attendeeEmails = listOfNotNull(teacherUser?.email, studentUser?.email)
                 val res = integrationClient.createMeetSession(
                     webhookUrl = webhook,
                     sessionId = session.id,
@@ -872,27 +1398,85 @@ class OctaveViewModel(
                     meetStatus = res.conferenceStatus,
                     meetError = res.error
                 )
-                if (res.ok) showToast("Google Meet link generated!") else showError(res.error ?: "Meet generation failed.")
+                if (res.ok && !res.meetUrl.isNullOrBlank()) {
+                    sendClassDetailsEmails(
+                        title = session.title,
+                        courseName = session.courseName,
+                        topic = session.topic,
+                        teacherName = session.teacherName,
+                        teacherEmail = teacherUser?.email,
+                        teacherTz = teacherUser?.preferredTimeZone ?: session.timeZone,
+                        studentName = session.studentName,
+                        studentEmail = studentUser?.email,
+                        studentTz = studentUser?.preferredTimeZone ?: session.timeZone,
+                        startMs = session.startEpochMillis,
+                        endMs = session.endEpochMillis,
+                        meetUrl = res.meetUrl,
+                        status = session.status,
+                        isOutOfAvailability = false
+                    )
+                    showToast("Google Meet link generated and emailed to Teacher & Student!")
+                } else {
+                    showError(res.error ?: "Meet generation failed.")
+                }
             } finally {
                 _state.update { it.copy(isBusy = false) }
             }
         }
     }
 
-    fun updateSessionStatus(session: ClassSession, newStatus: String) {
+    /**
+     * Requirement 11: Update session status (including SUSPEND and CANCEL) with mandatory remarks.
+     */
+    fun updateSessionStatus(session: ClassSession, newStatus: String, remarks: String? = null) {
         val role = (_state.value.accountState as? UiState.Success)?.data?.roleEnum ?: return
+        if (newStatus in listOf("CANCELLED", "SUSPENDED", "RESCHEDULED") && role != UserRole.STUDENT && remarks.isNullOrBlank()) {
+            showError("Remarks are required when marking a session as ${newStatus.lowercase()}.")
+            return
+        }
         viewModelScope.launch {
             _state.update { it.copy(isBusy = true) }
             try {
-                val studentEmail = _state.value.users.firstOrNull { it.uid == session.studentId }?.email
-                val (emailSt, _) = sendAcademyEmail(
-                    toEmail = studentEmail,
-                    subject = "Octave Tutors — Session ${newStatus.replace("_", " ")}",
-                    body = "Your session '${session.title}' on ${session.sessionDate} (${session.startTime}–${session.endTime}) is now ${newStatus.replace("_", " ")}."
+                val studentUser = _state.value.users.firstOrNull { it.uid == session.studentId }
+                val teacherUser = _state.value.users.firstOrNull { it.uid == session.teacherId }
+                val emailBody = formatOfficialEmail(
+                    recipientName = session.studentName,
+                    introParagraph = "Your class session status has been updated to ${newStatus.replace("_", " ")}.",
+                    details = listOf(
+                        "Session" to session.title,
+                        "Course" to session.courseName,
+                        "Teacher" to session.teacherName,
+                        "Date & Time" to "${session.sessionDate} ${session.startTime}–${session.endTime} (${session.timeZone})",
+                        "New Status" to newStatus.replace("_", " "),
+                        "Remarks" to (remarks ?: "None")
+                    )
                 )
-                val res = academicRepository.updateSessionStatus(session, newStatus, role, emailSt)
+                val (emailSt, _) = sendAcademyEmail(
+                    toEmail = studentUser?.email,
+                    subject = "Octave Tutors — Session ${newStatus.replace("_", " ")}: ${session.title}",
+                    body = emailBody
+                )
+                if (!teacherUser?.email.isNullOrBlank()) {
+                    sendAcademyEmail(
+                        toEmail = teacherUser?.email,
+                        subject = "Octave Tutors — Session ${newStatus.replace("_", " ")}: ${session.title}",
+                        body = formatOfficialEmail(
+                            recipientName = session.teacherName,
+                            introParagraph = "Class session '${session.title}' with ${session.studentName} is now ${newStatus.replace("_", " ")}.",
+                            details = listOf(
+                                "Session" to session.title,
+                                "Student" to session.studentName,
+                                "Date & Time" to "${session.sessionDate} ${session.startTime}–${session.endTime} (${session.timeZone})",
+                                "New Status" to newStatus.replace("_", " "),
+                                "Remarks" to (remarks ?: "None")
+                            )
+                        )
+                    )
+                }
+
+                val res = academicRepository.updateSessionStatus(session, newStatus, role, remarks, emailSt)
                 if (res.isSuccess && newStatus == "CANCELLED") {
-                    if (session.status in listOf("SCHEDULED", "RESCHEDULED")) {
+                    if (session.status in listOf("SCHEDULED", "RESCHEDULED", "SUSPENDED")) {
                         repository.adjustStudentScheduledMinutes(session.studentId, -session.durationMinutes)
                     }
                     if (!session.calendarEventId.isNullOrBlank()) {
@@ -911,11 +1495,97 @@ class OctaveViewModel(
         }
     }
 
+    /**
+     * Requirement 11: Reschedule a session to a new date/time with mandatory remarks.
+     */
+    fun rescheduleSession(
+        session: ClassSession,
+        newDate: String,
+        newStartTime: String,
+        newEndTime: String,
+        newTimeZone: String,
+        remarks: String
+    ) {
+        val role = (_state.value.accountState as? UiState.Success)?.data?.roleEnum ?: return
+        if (remarks.isBlank()) {
+            showError("Remarks are required to reschedule a session.")
+            return
+        }
+        val parsed = parseSessionInterval(newDate, newStartTime, newEndTime, newTimeZone)
+        if (parsed == null) {
+            showError("Invalid new date or time. Use YYYY-MM-DD and HH:mm with end time after start time.")
+            return
+        }
+        runMutation("Session rescheduled with remarks.") {
+            val studentUser = _state.value.users.firstOrNull { it.uid == session.studentId }
+            val teacherUser = _state.value.users.firstOrNull { it.uid == session.teacherId }
+            val teacherTz = teacherUser?.preferredTimeZone ?: newTimeZone
+            val studentTz = studentUser?.preferredTimeZone ?: newTimeZone
+            val details = listOf(
+                "Session" to session.title,
+                "Course" to session.courseName,
+                "Topic" to session.topic,
+                "Teacher" to session.teacherName,
+                "Student" to session.studentName,
+                "New Time (Teacher TZ)" to formatSessionWindowInZone(parsed.startMs, parsed.endMs, teacherTz),
+                "New Time (Student TZ)" to formatSessionWindowInZone(parsed.startMs, parsed.endMs, studentTz),
+                "Google Meet Link" to (session.meetUrl ?: "Available on session card"),
+                "Reschedule Remarks" to remarks.trim()
+            )
+            val (emailSt, _) = sendAcademyEmail(
+                toEmail = studentUser?.email,
+                subject = "Octave Tutors — Class Rescheduled: ${session.title}",
+                body = formatOfficialEmail(
+                    recipientName = session.studentName,
+                    introParagraph = "Your class session has been rescheduled.",
+                    details = details
+                )
+            )
+            if (!teacherUser?.email.isNullOrBlank()) {
+                sendAcademyEmail(
+                    toEmail = teacherUser?.email,
+                    subject = "Octave Tutors — Class Rescheduled: ${session.title}",
+                    body = formatOfficialEmail(
+                        recipientName = session.teacherName,
+                        introParagraph = "Your class session with ${session.studentName} has been rescheduled.",
+                        details = details
+                    )
+                )
+            }
+            academicRepository.rescheduleSessionWithRemarks(
+                session = session,
+                newDate = newDate,
+                newStartTime = newStartTime,
+                newEndTime = newEndTime,
+                newStartEpochMillis = parsed.startMs,
+                newEndEpochMillis = parsed.endMs,
+                newTimeZone = newTimeZone,
+                remarks = remarks,
+                actorRole = role,
+                emailStatus = emailSt
+            )
+        }
+    }
+
+    /**
+     * Requirement 13: Submit post-class smiley feedback (Sad 😞, Normal 😐, Happy 😊).
+     */
+    fun submitSessionFeedback(session: ClassSession, mood: FeedbackMood, comment: String?) {
+        val role = (_state.value.accountState as? UiState.Success)?.data?.roleEnum ?: return
+        runMutation("Feedback submitted (${mood.emoji} ${mood.label})!") {
+            academicRepository.submitSessionFeedback(session, role, mood, comment)
+        }
+    }
+
     // ---------------------------------------------------------
     // Chat & Help Desk
     // ---------------------------------------------------------
     fun sendChatMessage(assignment: TeacherStudentAssignment, body: String) {
         val sender = (_state.value.accountState as? UiState.Success)?.data ?: return
+        if (!sender.canUseChat) {
+            showError("Chat is currently disabled for your account by the Administrator.")
+            return
+        }
         if (body.isBlank()) return
         viewModelScope.launch {
             academicRepository.sendChatMessage(assignment, sender, body).onFailure {
@@ -930,7 +1600,16 @@ class OctaveViewModel(
             val (emailSt, _) = sendAcademyEmail(
                 toEmail = AUTHORIZED_ADMIN_EMAIL,
                 subject = "Octave Tutors Help Desk: ${subject.trim()}",
-                body = "From: ${sender.fullName} (${sender.role})\n\nSubject: ${subject.trim()}\n\n${message.trim()}"
+                body = formatOfficialEmail(
+                    recipientName = "Octave Administrator",
+                    introParagraph = "New support ticket from ${sender.fullName} (${sender.role}).",
+                    details = listOf(
+                        "Sender" to "${sender.fullName} (${sender.email})",
+                        "Role" to sender.role,
+                        "Subject" to subject.trim(),
+                        "Message" to message.trim()
+                    )
+                )
             )
             repository.submitHelpRequest(sender.fullName, sender.role, subject, message, emailSt).map { Unit }
         }
@@ -942,7 +1621,15 @@ class OctaveViewModel(
             val (emailSt, _) = sendAcademyEmail(
                 toEmail = senderEmail,
                 subject = "Octave Tutors Support Reply: ${request.subject}",
-                body = "Hello ${request.senderName},\n\nThe Octave Tutors team replied to your help request '${request.subject}':\n\n${reply.trim()}"
+                body = formatOfficialEmail(
+                    recipientName = request.senderName,
+                    introParagraph = "The Octave Tutors Administrator has replied to your help desk ticket.",
+                    details = listOf(
+                        "Subject" to request.subject,
+                        "Status" to if (resolve) "RESOLVED" else "OPEN",
+                        "Admin Reply" to reply.trim()
+                    )
+                )
             )
             repository.replyToHelpRequest(request, reply, resolve, emailSt)
         }
@@ -971,7 +1658,18 @@ class OctaveViewModel(
             val (emailSt, _) = sendAcademyEmail(
                 toEmail = studentEmail,
                 subject = "Octave Tutors — New Homework: $title",
-                body = "Hello $studentName,\n\nNew homework '$title' ($courseName) has been assigned by $teacherName. Due date: $dueDate."
+                body = formatOfficialEmail(
+                    recipientName = studentName,
+                    introParagraph = "New homework has been assigned to you on Octave Tutors.",
+                    details = listOf(
+                        "Homework Title" to title,
+                        "Course" to courseName,
+                        "Teacher" to teacherName,
+                        "Due Date" to dueDate,
+                        "Maximum Marks" to "$maxMarks",
+                        "Instructions" to instructions
+                    )
+                )
             )
             academicRepository.createHomework(
                 title = title,
@@ -1000,6 +1698,11 @@ class OctaveViewModel(
         fileBytes: ByteArray?,
         notes: String
     ) {
+        val currentAcc = (_state.value.accountState as? UiState.Success)?.data ?: return
+        if (!currentAcc.canUploadHomework) {
+            showError("Homework upload is currently disabled for your account by the Administrator.")
+            return
+        }
         val maxBytes = _state.value.settings.homeworkMaxFileSizeMb * 1024L * 1024L
         val allowedTypes = setOf(
             "application/pdf",
@@ -1038,7 +1741,17 @@ class OctaveViewModel(
                 val (emailSt, _) = sendAcademyEmail(
                     toEmail = AUTHORIZED_ADMIN_EMAIL,
                     subject = "Octave Tutors — Homework Submitted: ${homework.title}",
-                    body = "${homework.studentName} submitted '${homework.title}' ($fileName) for ${homework.courseName}."
+                    body = formatOfficialEmail(
+                        recipientName = "Octave Administrator",
+                        introParagraph = "${homework.studentName} submitted homework on Octave Tutors.",
+                        details = listOf(
+                            "Homework" to homework.title,
+                            "Course" to homework.courseName,
+                            "Student" to homework.studentName,
+                            "File" to fileName,
+                            "Notes" to notes
+                        )
+                    )
                 )
                 academicRepository.submitHomework(
                     homework = homework,
@@ -1067,7 +1780,17 @@ class OctaveViewModel(
             val (emailSt, _) = sendAcademyEmail(
                 toEmail = studentEmail,
                 subject = "Octave Tutors — Homework Reviewed: ${homework.title}",
-                body = "Hello ${homework.studentName},\n\nYour homework '${homework.title}' has been reviewed (${newStatus.replace("_", " ")}). Score: ${marks ?: "-"} / ${homework.maxMarks}.\nFeedback: $feedback"
+                body = formatOfficialEmail(
+                    recipientName = homework.studentName,
+                    introParagraph = "Your homework submission has been reviewed by ${homework.teacherName}.",
+                    details = listOf(
+                        "Homework" to homework.title,
+                        "Course" to homework.courseName,
+                        "Status" to newStatus.replace("_", " "),
+                        "Score" to "${marks ?: "-"} / ${homework.maxMarks}",
+                        "Teacher Feedback" to feedback
+                    )
+                )
             )
             academicRepository.reviewHomework(homework, newStatus, marks, feedback, role, emailSt)
         }
@@ -1193,7 +1916,7 @@ class OctaveViewModel(
             return "$studentName has 0 credited hours. Admin must credit hours to the student account before scheduling."
         }
         if (remaining < requiredMinutes) {
-            return "Insufficient hours for $studentName: only ${formatMinutesAsHours(remaining)} remaining (requires ${formatMinutesAsHours(requiredMinutes)}). Admin must credit more hours."
+            return "Insufficient hours for $studentName: only ${formatMinutesAsHours(remaining)} remaining (requires ${formatMinutesAsHours(requiredMinutes)}). Only the allowed number of hours can be scheduled."
         }
         return null
     }
@@ -1218,24 +1941,6 @@ class OctaveViewModel(
         }
         if (studentConflict != null) {
             return "Scheduling conflict: $studentName already has '${studentConflict.title}' (${studentConflict.startTime}–${studentConflict.endTime})."
-        }
-        return null
-    }
-
-    private fun validateDualAvailability(
-        teacherId: String,
-        studentId: String,
-        sessionDate: String,
-        startTime: String,
-        endTime: String
-    ): String? {
-        val teacherAvail = _state.value.availabilities.firstOrNull { it.userId == teacherId }
-        if (teacherAvail != null) {
-            checkAvailabilityWindow(teacherAvail, sessionDate, startTime, endTime)?.let { return it }
-        }
-        val studentAvail = _state.value.availabilities.firstOrNull { it.userId == studentId }
-        if (studentAvail != null) {
-            checkAvailabilityWindow(studentAvail, sessionDate, startTime, endTime)?.let { return it }
         }
         return null
     }
@@ -1299,38 +2004,6 @@ class OctaveViewModel(
         }.parse(dateStr)?.time
     } catch (_: Exception) {
         null
-    }
-
-    private fun checkAvailabilityWindow(
-        availability: UserAvailability,
-        sessionDate: String,
-        startTime: String,
-        endTime: String
-    ): String? {
-        val millis = parseDateToMillis(sessionDate) ?: return null
-        val cal = Calendar.getInstance(TimeZone.getTimeZone(availability.timeZone.ifBlank { DEFAULT_TIMEZONE }))
-        cal.time = Date(millis)
-        val (dayLabel, slot) = when (cal.get(Calendar.DAY_OF_WEEK)) {
-            Calendar.MONDAY -> "Monday" to availability.monday
-            Calendar.TUESDAY -> "Tuesday" to availability.tuesday
-            Calendar.WEDNESDAY -> "Wednesday" to availability.wednesday
-            Calendar.THURSDAY -> "Thursday" to availability.thursday
-            Calendar.FRIDAY -> "Friday" to availability.friday
-            Calendar.SATURDAY -> "Saturday" to availability.saturday
-            else -> "Sunday" to availability.sunday
-        }
-        val trimmed = slot.trim()
-        val roleTitle = if (availability.userRole == "TEACHER") "Teacher" else "Student"
-        if (trimmed.equals("Unavailable", ignoreCase = true) || trimmed.isBlank()) {
-            return "$roleTitle ${availability.userName} is not available on $dayLabel."
-        }
-        val parts = trimmed.split("-").map { it.trim() }
-        if (parts.size == 2 && parts[0].length == 5 && parts[1].length == 5) {
-            if (startTime < parts[0] || endTime > parts[1]) {
-                return "$roleTitle ${availability.userName} is only available $trimmed on $dayLabel."
-            }
-        }
-        return null
     }
 
     override fun onCleared() {

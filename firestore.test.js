@@ -701,3 +701,105 @@ test("Paired chat and private help desk enforce participant isolation", async ()
   );
 });
 
+test("Deleted accounts archive, paired profile edit permissions, and post-class smiley feedback work securely", async () => {
+  const now = pastDate(10000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("users").doc(TEACHER_UID).set({
+      uid: TEACHER_UID,
+      email: "teacher@example.com",
+      fullName: "Prof. Meera Nair",
+      role: "TEACHER",
+      status: "ACTIVE",
+      emailOtpVerified: true,
+      canScheduleSessions: true,
+      canEditStudentProfiles: false,
+      pairedUids: [STUDENT_A_UID],
+      ratingTotalScore: 0,
+      ratingCount: 0,
+      preferredTimeZone: "Asia/Kolkata",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("users").doc(STUDENT_A_UID).set({
+      uid: STUDENT_A_UID,
+      email: "studenta@example.com",
+      fullName: "Aarav Sharma",
+      role: "STUDENT",
+      status: "ACTIVE",
+      emailOtpVerified: true,
+      canScheduleSessions: false,
+      pairedUids: [TEACHER_UID],
+      preferredTimeZone: "America/New_York",
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  // Paired Student A can read Teacher profile; unpaired Student B cannot
+  await assertSucceeds(studentADb().collection("users").doc(TEACHER_UID).get());
+  await assertFails(studentBDb().collection("users").doc(TEACHER_UID).get());
+
+  // Paired Teacher cannot edit Student A's profile until Admin enables canEditStudentProfiles
+  await assertFails(
+    teacherDb().collection("users").doc(STUDENT_A_UID).update({
+      city: "Boston",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  await assertSucceeds(
+    adminDb().collection("users").doc(TEACHER_UID).update({
+      canEditStudentProfiles: true,
+      updatedAt: pastDate(900),
+    })
+  );
+
+  await assertSucceeds(
+    teacherDb().collection("users").doc(STUDENT_A_UID).update({
+      city: "Boston",
+      updatedAt: pastDate(800),
+    })
+  );
+
+  // Paired Student A can increment Teacher's rating via smiley feedback, but cannot override adminRatingOverrideTenths
+  await assertSucceeds(
+    studentADb().collection("users").doc(TEACHER_UID).update({
+      ratingTotalScore: 5,
+      ratingCount: 1,
+      updatedAt: pastDate(700),
+    })
+  );
+  await assertFails(
+    studentADb().collection("users").doc(TEACHER_UID).update({
+      adminRatingOverrideTenths: 50,
+      updatedAt: pastDate(600),
+    })
+  );
+
+  // Only Admin can create and read /deleted_accounts records and delete users completely
+  await assertFails(
+    teacherDb().collection("deleted_accounts").doc("del_1").set({
+      originalUid: STUDENT_B_UID,
+      email: "studentb@example.com",
+      fullName: "Student B",
+      role: "STUDENT",
+      deletedByUid: TEACHER_UID,
+      deletedAt: pastDate(500),
+    })
+  );
+  await assertSucceeds(
+    adminDb().collection("deleted_accounts").doc("del_1").set({
+      originalUid: STUDENT_B_UID,
+      email: "studentb@example.com",
+      fullName: "Student B",
+      role: "STUDENT",
+      deletedByUid: ADMIN_UID,
+      deletedAt: pastDate(500),
+    })
+  );
+  await assertSucceeds(adminDb().collection("deleted_accounts").get());
+  await assertFails(studentADb().collection("deleted_accounts").get());
+});
+
+

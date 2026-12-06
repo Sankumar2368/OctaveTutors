@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -28,11 +31,14 @@ import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.HourglassTop
 import androidx.compose.material.icons.outlined.MarkEmailRead
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.SupervisorAccount
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -65,14 +71,22 @@ import com.example.data.auth.onGoogleSignInClicked
 import com.example.data.model.AccountStatus
 import com.example.data.model.UserAccount
 import com.example.data.model.UserRole
+import com.example.data.model.allSupportedTimeZones
+import com.example.data.model.detectDeviceTimeZone
 import com.example.ui.components.ErrorBanner
 import com.example.ui.components.OctaveCard
 import com.example.ui.components.OctaveLoveFooter
+import com.example.ui.components.SelectorDropdown
 import com.example.ui.components.StatusPill
+import com.example.ui.components.UserAvatar
+import com.example.ui.components.encodeImageUriToCompactBase64
 import com.example.ui.theme.OctaveEmerald
+import com.example.ui.theme.OctaveEmeraldBg
 import com.example.ui.theme.OctaveNavy800
 import com.example.ui.theme.OctaveNavy900
 import com.example.ui.theme.OctaveRose
+import com.example.ui.theme.OctaveSky
+import com.example.ui.theme.OctaveSkyBg
 import com.example.ui.theme.OctaveViolet600
 import com.example.ui.viewmodel.OtpUiState
 
@@ -85,6 +99,7 @@ fun AuthScreen(
     val credentialManager = remember(context) { CredentialManager.create(context) }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    val detectedTz = remember { detectDeviceTimeZone() }
 
     LaunchedEffect(Unit) {
         attemptAutoSignIn(
@@ -170,17 +185,37 @@ fun AuthScreen(
 
             OctaveCard(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = "Sign in to your account",
+                    text = "Sign in or Register",
                     style = MaterialTheme.typography.headlineSmall
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Authenticate securely with Google. Authorized administrators access the Admin Console automatically; new teachers and students proceed to registration and approval.",
+                    text = "Authenticate with Google & Email 6-Digit OTP Verification. If your email already exists (whether pre-created by Admin or signed up via Email OTP), Octave Tutors automatically links your single account so no duplicate account is ever created.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = OctaveSkyBg,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Outlined.Public, contentDescription = null, tint = OctaveSky, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = "Auto-Detected Device Time Zone: $detectedTz",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = OctaveSky
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
                 ErrorBanner(message = errorMessage, onDismiss = { errorMessage = null })
 
                 Button(
@@ -220,7 +255,7 @@ fun AuthScreen(
                         Icon(Icons.Outlined.Shield, contentDescription = null, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            text = "Sign in with Google",
+                            text = "Continue with Google & Email OTP",
                             style = MaterialTheme.typography.labelLarge
                         )
                     }
@@ -240,13 +275,13 @@ fun AuthScreen(
                     RoleBadgeTile(
                         icon = Icons.Outlined.SupervisorAccount,
                         title = "Teacher",
-                        subtitle = "Approval",
+                        subtitle = "OTP + Approval",
                         modifier = Modifier.weight(1f)
                     )
                     RoleBadgeTile(
                         icon = Icons.Outlined.School,
                         title = "Student",
-                        subtitle = "Approval",
+                        subtitle = "OTP + Approval",
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -288,6 +323,13 @@ private fun RoleBadgeTile(
     }
 }
 
+/**
+ * Requirement 1, 2, 10, 12, 15, 16:
+ * Registration & Email OTP Onboarding Screen:
+ * - Auto-detects Student / Teacher time zone via `detectDeviceTimeZone()` while allowing multi-timezone choice.
+ * - Supports optional Phone Number, City, Address, Profile Photo upload (`PickVisualMedia`), and Teacher `sharePhoneWithStudents`.
+ * - Enforces single-account email linking via `email_registry` + 6-digit Email OTP verification.
+ */
 @Composable
 fun RegistrationOnboardingScreen(
     userEmail: String,
@@ -300,16 +342,49 @@ fun RegistrationOnboardingScreen(
     onDismissError: () -> Unit,
     onSendOtp: () -> Unit,
     onVerifyOtp: (String) -> Unit,
-    onSubmitRegistration: (UserRole, String, String?, String?, String?, String?) -> Unit,
+    onSubmitRegistration: (
+        role: UserRole,
+        fullName: String,
+        parentEmail: String?,
+        courseInterest: String?,
+        subjectExpertise: String?,
+        bio: String?,
+        phoneNumber: String?,
+        address: String?,
+        city: String?,
+        sharePhoneWithStudents: Boolean,
+        preferredTimeZone: String,
+        photoBase64: String?
+    ) -> Unit,
     onSignOut: () -> Unit
 ) {
+    val context = LocalContext.current
     var selectedRole by remember { mutableStateOf(UserRole.STUDENT) }
     var fullName by remember { mutableStateOf(initialDisplayName) }
+    var phoneNumber by remember { mutableStateOf("") }
+    var city by remember { mutableStateOf("") }
+    var address by remember { mutableStateOf("") }
+    var sharePhone by remember { mutableStateOf(false) }
+    var preferredTimeZone by remember { mutableStateOf(detectDeviceTimeZone()) }
+    var photoBase64 by remember { mutableStateOf<String?>(null) }
     var parentEmail by remember { mutableStateOf("") }
     var courseInterest by remember { mutableStateOf("") }
     var subjectExpertise by remember { mutableStateOf("") }
     var bio by remember { mutableStateOf("") }
     var otpCode by remember { mutableStateOf("") }
+
+    val timeZones = remember(preferredTimeZone) { allSupportedTimeZones(listOf(preferredTimeZone)) }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            val encoded = encodeImageUriToCompactBase64(context, uri)
+            if (!encoded.isNullOrBlank()) {
+                photoBase64 = encoded
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -329,7 +404,7 @@ fun RegistrationOnboardingScreen(
                 Column {
                     Text("Complete Registration", style = MaterialTheme.typography.headlineMedium)
                     Text(
-                        text = userEmail,
+                        text = "$userEmail • Duplicate-Protected Unified Identity",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -405,9 +480,35 @@ fun RegistrationOnboardingScreen(
                 }
 
                 Spacer(Modifier.height(18.dp))
-                Text("2. Profile Details", style = MaterialTheme.typography.titleMedium)
+                Text("2. Profile Photo, Time Zone & Contact Details", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(10.dp))
 
+                // Requirement 15: Profile photo upload during onboarding
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    UserAvatar(
+                        fullName = fullName.ifBlank { userEmail },
+                        photoBase64 = photoBase64,
+                        size = 56.dp
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.testTag("onboarding_upload_photo_button")
+                    ) {
+                        Icon(Icons.Outlined.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (photoBase64.isNullOrBlank()) "Upload Profile Photo (Optional)" else "Change Photo")
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
                     value = fullName,
                     onValueChange = { fullName = it },
@@ -417,6 +518,63 @@ fun RegistrationOnboardingScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("registration_fullname_input")
+                )
+
+                // Requirement 1 & 2: Auto-detected time zone + multi-timezone selector
+                Spacer(Modifier.height(10.dp))
+                SelectorDropdown(
+                    label = "Your Time Zone (Auto-Detected)",
+                    selectedLabel = preferredTimeZone,
+                    options = timeZones,
+                    optionLabel = { it },
+                    onSelect = { preferredTimeZone = it }
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(shape = RoundedCornerShape(8.dp), color = OctaveEmeraldBg) {
+                        Text(
+                            text = "Auto-Detected: ${detectDeviceTimeZone()}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = OctaveEmerald,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { preferredTimeZone = detectDeviceTimeZone() },
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text("Use Device Time Zone")
+                    }
+                }
+
+                // Requirement 10: Optional Phone Number, City, and Address
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = phoneNumber,
+                        onValueChange = { phoneNumber = it },
+                        label = { Text("Phone Number (Optional)") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = city,
+                        onValueChange = { city = it },
+                        label = { Text("City (Optional)") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = address,
+                    onValueChange = { address = it },
+                    label = { Text("Address (Optional)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
                 )
 
                 Spacer(Modifier.height(10.dp))
@@ -456,6 +614,14 @@ fun RegistrationOnboardingScreen(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = sharePhone, onCheckedChange = { sharePhone = it })
+                        Text(
+                            text = "Allow paired students to see my phone number and call me",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                 }
 
                 Spacer(Modifier.height(18.dp))
@@ -564,7 +730,13 @@ fun RegistrationOnboardingScreen(
                             parentEmail.takeIf { it.isNotBlank() },
                             courseInterest.takeIf { it.isNotBlank() },
                             subjectExpertise.takeIf { it.isNotBlank() },
-                            bio.takeIf { it.isNotBlank() }
+                            bio.takeIf { it.isNotBlank() },
+                            phoneNumber.takeIf { it.isNotBlank() },
+                            address.takeIf { it.isNotBlank() },
+                            city.takeIf { it.isNotBlank() },
+                            sharePhone,
+                            preferredTimeZone,
+                            photoBase64
                         )
                     },
                     enabled = canSubmit,
@@ -607,7 +779,7 @@ fun AccountStatusGateScreen(
         )
         AccountStatus.SUSPENDED -> Quad(
             Icons.Outlined.Block,
-            "Account Suspended",
+            "Account Temporarily Suspended",
             "Your Octave Tutors account is currently suspended. Please contact Octave Tutors Administration for reinstatement.",
             OctaveRose
         )

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="360dp"
+    android:height="180dp"
+    android:viewportWidth="360"
+    android:viewportHeight="180">
+    <!-- Deep royal navy background -->
+    <path
+        android:fillColor="#0F172A"
+        android:pathData="M0,0 H360 V180 H0 Z" />
+    <!-- Decorative wave / acoustic arcs -->
+    <path
+        android:fillColor="#1E3A8A"
+        android:pathData="M0,120 Q90,70 180,120 T360,110 L360,180 L0,180 Z" />
+    <path
+        android:fillColor="#1D4ED8"
+        android:pathData="M0,145 Q120,105 240,145 T360,135 L360,180 L0,180 Z" />
+    <!-- Golden emblem badge in center -->
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M180,34 L224,56 L180,78 L136,56 Z" />
+    <path
+        android:fillColor="#FDE68A"
+        android:pathData="M152,66 L152,92 C152,103 164,112 180,112 C196,112 208,103 208,92 L208,66 L180,80 Z" />
+    <!-- Accent stars / academic sparks -->
+    <path
+        android:fillColor="#FBBF24"
+        android:pathData="M86,48 A6,6 0 1,1 85.99,48 Z M274,52 A8,8 0 1,1 273.99,52 Z M110,98 A4,4 0 1,1 109.99,98 Z M254,102 A5,5 0 1,1 253.99,102 Z" />
+</vector>

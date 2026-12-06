@@ -9,6 +9,7 @@ import com.example.data.model.ApplicationSettings
 import com.example.data.model.AuditLog
 import com.example.data.model.Course
 import com.example.data.model.DEFAULT_TIMEZONE
+import com.example.data.model.DeletedAccountRecord
 import com.example.data.model.Enrollment
 import com.example.data.model.HelpRequest
 import com.example.data.model.NotificationItem
@@ -17,7 +18,9 @@ import com.example.data.model.TeacherStudentAssignment
 import com.example.data.model.UserAccount
 import com.example.data.model.UserAvailability
 import com.example.data.model.UserRole
+import com.example.data.model.detectDeviceTimeZone
 import com.example.data.model.emailHashKey
+import com.example.data.model.formatMinutesAsHours
 import com.example.data.model.isAuthorizedAdminEmail
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -55,7 +58,7 @@ class OctaveRepository(
         "${prefix}_${UUID.randomUUID().toString().replace("-", "").take(16)}"
 
     // ---------------------------------------------------------
-    // Current User & Admin Bootstrap
+    // Current User, Email Account Linking & Admin Bootstrap
     // ---------------------------------------------------------
     fun observeUserAccount(uid: String): Flow<UserAccount?> =
         db.collection("users").document(uid)
@@ -66,6 +69,111 @@ class OctaveRepository(
                 } else null
             }
 
+    /**
+     * Requirement 12: Prevent duplicate accounts when someone signs in with Google or verifies
+     * an email that already exists in email_registry (e.g., pre-created by Admin).
+     */
+    suspend fun linkExistingEmailAccountIfPresent(): Result<Boolean> {
+        val user = auth.currentUser ?: return Result.success(false)
+        val uid = user.uid
+        val email = user.email?.trim()?.lowercase() ?: return Result.success(false)
+        if (isAuthorizedAdminEmail(email)) return Result.success(false)
+
+        return try {
+            val ownRef = db.collection("users").document(uid)
+            if (ownRef.get().await().exists()) {
+                updateUserPresence(online = true)
+                return Result.success(true)
+            }
+
+            val hash = emailHashKey(email)
+            val regRef = db.collection("email_registry").document(hash)
+            val regSnap = regRef.get().await()
+            if (!regSnap.exists()) return Result.success(false)
+
+            val existingUid = regSnap.getString("uid") ?: return Result.success(false)
+            val existingRole = regSnap.getString("role") ?: "STUDENT"
+            if (existingUid == uid) return Result.success(false)
+
+            val oldUserRef = db.collection("users").document(existingUid)
+            val oldSnap = runCatching { oldUserRef.get().await() }.getOrNull()
+            val fullName = oldSnap?.getString("fullName")
+                ?: user.displayName?.takeIf { it.length >= 2 }
+                ?: email.substringBefore("@").replaceFirstChar { it.uppercase() }
+            val detectedTz = oldSnap?.getString("preferredTimeZone")?.takeIf { it.isNotBlank() }
+                ?: detectDeviceTimeZone()
+
+            val migratedPayload = mapOf(
+                "uid" to uid,
+                "email" to email,
+                "fullName" to fullName.take(120),
+                "role" to (oldSnap?.getString("role") ?: existingRole),
+                "status" to "PENDING_APPROVAL",
+                "emailOtpVerified" to (oldSnap?.getBoolean("emailOtpVerified") ?: false),
+                "parentEmail" to oldSnap?.getString("parentEmail"),
+                "courseInterest" to oldSnap?.getString("courseInterest"),
+                "subjectExpertise" to oldSnap?.getString("subjectExpertise"),
+                "bio" to oldSnap?.getString("bio"),
+                "phoneNumber" to oldSnap?.getString("phoneNumber"),
+                "address" to oldSnap?.getString("address"),
+                "city" to oldSnap?.getString("city"),
+                "sharePhoneWithStudents" to (oldSnap?.getBoolean("sharePhoneWithStudents") ?: false),
+                "photoBase64" to oldSnap?.getString("photoBase64"),
+                "canScheduleSessions" to false,
+                "canEditStudentProfiles" to false,
+                "canUseChat" to true,
+                "canUploadHomework" to true,
+                "canRequestSessions" to true,
+                "onlineStatus" to true,
+                "lastActiveEpochMillis" to System.currentTimeMillis(),
+                "preferredTimeZone" to detectedTz,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+
+            ownRef.set(migratedPayload).await()
+            regRef.update(
+                mapOf(
+                    "uid" to uid,
+                    "role" to (oldSnap?.getString("role") ?: existingRole),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            if (oldSnap != null && oldSnap.exists()) {
+                runCatching { oldUserRef.delete().await() }
+            }
+            Result.success(true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            Result.success(false)
+        }
+    }
+
+    /**
+     * Requirement 20: Track online status and last active time (visible only to Admin in UI).
+     */
+    suspend fun updateUserPresence(online: Boolean): Result<Unit> {
+        val user = auth.currentUser ?: return Result.success(Unit)
+        return try {
+            val userRef = db.collection("users").document(user.uid)
+            if (userRef.get().await().exists()) {
+                userRef.update(
+                    mapOf(
+                        "onlineStatus" to online,
+                        "lastActiveEpochMillis" to System.currentTimeMillis(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            Result.success(Unit)
+        }
+    }
+
     suspend fun bootstrapAdminIfAuthorized(): Result<Boolean> {
         val user = auth.currentUser ?: return Result.failure(IllegalStateException("Not signed in"))
         val email = user.email?.trim()?.lowercase() ?: return Result.success(false)
@@ -73,6 +181,7 @@ class OctaveRepository(
             return Result.success(false)
         }
         val uid = user.uid
+        val detectedTz = detectDeviceTimeZone()
         return try {
             val adminRef = db.collection("admins").document(uid)
             if (!adminRef.get().await().exists()) {
@@ -95,11 +204,27 @@ class OctaveRepository(
                         "status" to "ACTIVE",
                         "emailOtpVerified" to true,
                         "canScheduleSessions" to true,
-                        "preferredTimeZone" to DEFAULT_TIMEZONE,
+                        "canEditStudentProfiles" to true,
+                        "canUseChat" to true,
+                        "canUploadHomework" to true,
+                        "canRequestSessions" to true,
+                        "onlineStatus" to true,
+                        "lastActiveEpochMillis" to System.currentTimeMillis(),
+                        "preferredTimeZone" to detectedTz,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
+            } else {
+                runCatching {
+                    userRef.update(
+                        mapOf(
+                            "onlineStatus" to true,
+                            "lastActiveEpochMillis" to System.currentTimeMillis(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
             }
             val regRef = db.collection("email_registry").document(emailHashKey(email))
             if (!regRef.get().await().exists()) {
@@ -117,7 +242,7 @@ class OctaveRepository(
                     mapOf(
                         "teacherSchedulingEnabled" to true,
                         "defaultSessionDurationMinutes" to 60L,
-                        "defaultTimeZone" to DEFAULT_TIMEZONE,
+                        "defaultTimeZone" to detectedTz,
                         "reminder24hEnabled" to true,
                         "reminder30mEnabled" to true,
                         "homeworkMaxFileSizeMb" to 10L,
@@ -148,6 +273,12 @@ class OctaveRepository(
         courseInterest: String?,
         subjectExpertise: String?,
         bio: String?,
+        phoneNumber: String? = null,
+        address: String? = null,
+        city: String? = null,
+        sharePhoneWithStudents: Boolean = false,
+        preferredTimeZone: String = detectDeviceTimeZone(),
+        photoBase64: String? = null,
         emailOtpVerified: Boolean,
         adminEmailStatus: String = "NOT_CONFIGURED",
         adminEmailError: String? = null
@@ -160,17 +291,18 @@ class OctaveRepository(
         require(fullName.trim().length in 2..120) { "Full name must be between 2 and 120 characters." }
 
         return try {
-            // Duplicate email check via hashed email_registry
             val hash = emailHashKey(email)
             val regRef = db.collection("email_registry").document(hash)
             val regSnap = regRef.get().await()
             if (regSnap.exists() && regSnap.getString("uid") != uid) {
-                return Result.failure(
-                    IllegalStateException("An account with this email ($email) already exists. Duplicate accounts are not permitted.")
-                )
-            }
-
-            if (!regSnap.exists()) {
+                // Attempt to link if it was a pre-created account with the same verified email
+                val linked = linkExistingEmailAccountIfPresent().getOrDefault(false)
+                if (!linked) {
+                    return Result.failure(
+                        IllegalStateException("An account with this email ($email) already exists. Duplicate accounts are not permitted.")
+                    )
+                }
+            } else if (!regSnap.exists()) {
                 regRef.set(
                     mapOf(
                         "uid" to uid,
@@ -180,6 +312,7 @@ class OctaveRepository(
                 ).await()
             }
 
+            val resolvedTz = preferredTimeZone.trim().ifBlank { detectDeviceTimeZone() }
             val payload = mapOf(
                 "uid" to uid,
                 "email" to email,
@@ -191,8 +324,22 @@ class OctaveRepository(
                 "courseInterest" to courseInterest?.trim()?.takeIf { it.isNotBlank() },
                 "subjectExpertise" to subjectExpertise?.trim()?.takeIf { it.isNotBlank() },
                 "bio" to bio?.trim()?.takeIf { it.isNotBlank() },
+                "phoneNumber" to phoneNumber?.trim()?.takeIf { it.isNotBlank() }?.take(40),
+                "address" to address?.trim()?.takeIf { it.isNotBlank() }?.take(300),
+                "city" to city?.trim()?.takeIf { it.isNotBlank() }?.take(100),
+                "sharePhoneWithStudents" to sharePhoneWithStudents,
+                "photoBase64" to photoBase64?.takeIf { it.isNotBlank() }?.take(120000),
+                "pairedUids" to emptyList<String>(),
                 "canScheduleSessions" to false,
-                "preferredTimeZone" to DEFAULT_TIMEZONE,
+                "canEditStudentProfiles" to false,
+                "canUseChat" to true,
+                "canUploadHomework" to true,
+                "canRequestSessions" to true,
+                "ratingTotalScore" to 0L,
+                "ratingCount" to 0L,
+                "onlineStatus" to true,
+                "lastActiveEpochMillis" to System.currentTimeMillis(),
+                "preferredTimeZone" to resolvedTz,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null }
@@ -201,7 +348,7 @@ class OctaveRepository(
             createNotification(
                 recipientUid = "ADMIN_INBOX",
                 title = "New ${role.name.lowercase().replaceFirstChar { it.uppercase() }} Registration",
-                message = "${fullName.trim()} ($email) applied as ${role.name} and is awaiting approval.",
+                message = "${fullName.trim()} ($email) applied as ${role.name} ($resolvedTz) and is awaiting approval.",
                 eventType = "REGISTRATION_RECEIVED",
                 relatedEntityId = uid,
                 emailStatus = adminEmailStatus,
@@ -211,7 +358,7 @@ class OctaveRepository(
                 actorRole = role.name,
                 action = "REGISTRATION_SUBMITTED",
                 affectedRecord = "users/$uid",
-                details = "Submitted ${role.name} registration (OTP verified: $emailOtpVerified)"
+                details = "Submitted ${role.name} registration (OTP verified: $emailOtpVerified, TZ: $resolvedTz)"
             )
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -228,20 +375,35 @@ class OctaveRepository(
         courseInterest: String?,
         subjectExpertise: String?,
         bio: String?,
-        preferredTimeZone: String
+        phoneNumber: String? = null,
+        address: String? = null,
+        city: String? = null,
+        sharePhoneWithStudents: Boolean? = null,
+        photoBase64: String? = null,
+        preferredTimeZone: String,
+        emailOtpVerified: Boolean? = null
     ): Result<Unit> {
         return try {
             val uid = requireUserId()
             require(fullName.trim().length in 2..120) { "Full name must be 2–120 characters." }
             val updates = mutableMapOf<String, Any>(
                 "fullName" to fullName.trim(),
-                "preferredTimeZone" to preferredTimeZone.ifBlank { DEFAULT_TIMEZONE },
+                "preferredTimeZone" to preferredTimeZone.ifBlank { detectDeviceTimeZone() },
+                "onlineStatus" to true,
+                "lastActiveEpochMillis" to System.currentTimeMillis(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            if (!parentEmail.isNullOrBlank()) updates["parentEmail"] = parentEmail.trim().take(200)
-            if (!courseInterest.isNullOrBlank()) updates["courseInterest"] = courseInterest.trim().take(200)
-            if (!subjectExpertise.isNullOrBlank()) updates["subjectExpertise"] = subjectExpertise.trim().take(200)
-            if (!bio.isNullOrBlank()) updates["bio"] = bio.trim().take(600)
+            if (parentEmail != null) updates["parentEmail"] = parentEmail.trim().take(200)
+            if (courseInterest != null) updates["courseInterest"] = courseInterest.trim().take(200)
+            if (subjectExpertise != null) updates["subjectExpertise"] = subjectExpertise.trim().take(200)
+            if (bio != null) updates["bio"] = bio.trim().take(600)
+            if (phoneNumber != null) updates["phoneNumber"] = phoneNumber.trim().take(40)
+            if (address != null) updates["address"] = address.trim().take(300)
+            if (city != null) updates["city"] = city.trim().take(100)
+            if (sharePhoneWithStudents != null) updates["sharePhoneWithStudents"] = sharePhoneWithStudents
+            if (!photoBase64.isNullOrBlank()) updates["photoBase64"] = photoBase64.take(120000)
+            if (emailOtpVerified != null) updates["emailOtpVerified"] = emailOtpVerified
+
             db.collection("users").document(uid).update(updates).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -252,8 +414,62 @@ class OctaveRepository(
         }
     }
 
+    /**
+     * Requirement 14: Admin can edit Teacher or Student profile.
+     * Paired Teacher can edit paired Student profile ONLY if Admin allowed `canEditStudentProfiles`.
+     */
+    suspend fun adminOrTeacherUpdateUserProfile(
+        targetUid: String,
+        actorRole: UserRole,
+        fullName: String,
+        parentEmail: String?,
+        courseInterest: String?,
+        subjectExpertise: String?,
+        bio: String?,
+        phoneNumber: String?,
+        address: String?,
+        city: String?,
+        sharePhoneWithStudents: Boolean?,
+        preferredTimeZone: String
+    ): Result<Unit> {
+        return try {
+            requireUserId()
+            require(fullName.trim().length in 2..120) { "Full name must be 2–120 characters." }
+            val updates = mutableMapOf<String, Any>(
+                "fullName" to fullName.trim(),
+                "preferredTimeZone" to preferredTimeZone.ifBlank { DEFAULT_TIMEZONE },
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (parentEmail != null) updates["parentEmail"] = parentEmail.trim().take(200)
+            if (courseInterest != null) updates["courseInterest"] = courseInterest.trim().take(200)
+            if (bio != null) updates["bio"] = bio.trim().take(600)
+            if (phoneNumber != null) updates["phoneNumber"] = phoneNumber.trim().take(40)
+            if (address != null) updates["address"] = address.trim().take(300)
+            if (city != null) updates["city"] = city.trim().take(100)
+
+            if (actorRole == UserRole.ADMIN) {
+                if (subjectExpertise != null) updates["subjectExpertise"] = subjectExpertise.trim().take(200)
+                if (sharePhoneWithStudents != null) updates["sharePhoneWithStudents"] = sharePhoneWithStudents
+            }
+
+            db.collection("users").document(targetUid).update(updates).await()
+            recordAuditLog(
+                actorRole.name,
+                "USER_PROFILE_EDITED",
+                "users/$targetUid",
+                "Edited profile for ${fullName.trim()} by ${actorRole.name}"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "users/$targetUid")
+            Result.failure(e)
+        }
+    }
+
     // ---------------------------------------------------------
-    // Admin User Management (with Duplicate Email Check)
+    // Directory & Paired User Profiles
     // ---------------------------------------------------------
     fun observeAllUsers(): Flow<List<UserAccount>> = flow {
         requireUserId()
@@ -267,6 +483,34 @@ class OctaveRepository(
         )
     }
 
+    /**
+     * Requirement 14 & 16: Paired Teachers can view their paired Students' profiles,
+     * and paired Students can view their paired Teachers' profiles (rating, city, email, phone if shared).
+     */
+    fun observePairedUserProfiles(uid: String): Flow<List<UserAccount>> = flow {
+        requireUserId()
+        emitAll(
+            db.collection("users")
+                .whereArrayContains("pairedUids", uid)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(UserAccount::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+        )
+    }
+
+    fun observeDeletedAccounts(): Flow<List<DeletedAccountRecord>> = flow {
+        requireUserId()
+        emitAll(
+            db.collection("deleted_accounts")
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(DeletedAccountRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.deletedAt?.seconds ?: 0L }
+                }
+        )
+    }
+
     suspend fun adminCreateUser(
         role: UserRole,
         fullName: String,
@@ -275,6 +519,10 @@ class OctaveRepository(
         courseInterest: String?,
         subjectExpertise: String?,
         bio: String?,
+        phoneNumber: String? = null,
+        address: String? = null,
+        city: String? = null,
+        preferredTimeZone: String = DEFAULT_TIMEZONE,
         canScheduleSessions: Boolean,
         existingEmails: Set<String>
     ): Result<UserAccount> {
@@ -300,6 +548,7 @@ class OctaveRepository(
             }
 
             val newId = safeDocId(if (role == UserRole.TEACHER) "tch" else "stu")
+            val resolvedTz = preferredTimeZone.ifBlank { DEFAULT_TIMEZONE }
             val payload = mapOf(
                 "uid" to newId,
                 "email" to normalizedEmail,
@@ -311,8 +560,21 @@ class OctaveRepository(
                 "courseInterest" to courseInterest?.trim()?.takeIf { it.isNotBlank() },
                 "subjectExpertise" to subjectExpertise?.trim()?.takeIf { it.isNotBlank() },
                 "bio" to bio?.trim()?.takeIf { it.isNotBlank() },
+                "phoneNumber" to phoneNumber?.trim()?.takeIf { it.isNotBlank() }?.take(40),
+                "address" to address?.trim()?.takeIf { it.isNotBlank() }?.take(300),
+                "city" to city?.trim()?.takeIf { it.isNotBlank() }?.take(100),
+                "sharePhoneWithStudents" to false,
+                "pairedUids" to emptyList<String>(),
                 "canScheduleSessions" to (role == UserRole.TEACHER && canScheduleSessions),
-                "preferredTimeZone" to DEFAULT_TIMEZONE,
+                "canEditStudentProfiles" to false,
+                "canUseChat" to true,
+                "canUploadHomework" to true,
+                "canRequestSessions" to true,
+                "ratingTotalScore" to 0L,
+                "ratingCount" to 0L,
+                "onlineStatus" to false,
+                "lastActiveEpochMillis" to 0L,
+                "preferredTimeZone" to resolvedTz,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null }
@@ -351,6 +613,10 @@ class OctaveRepository(
                     role = role.name,
                     status = "ACTIVE",
                     emailOtpVerified = true,
+                    phoneNumber = phoneNumber?.trim()?.takeIf { it.isNotBlank() },
+                    address = address?.trim()?.takeIf { it.isNotBlank() },
+                    city = city?.trim()?.takeIf { it.isNotBlank() },
+                    preferredTimeZone = resolvedTz,
                     canScheduleSessions = role == UserRole.TEACHER && canScheduleSessions
                 )
             )
@@ -358,6 +624,242 @@ class OctaveRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, "users")
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Requirement 6: Complete deletion of a Teacher or Student account from the active database
+     * while archiving a snapshot in /deleted_accounts so Admin can inspect deleted account details
+     * and the deleted user can re-register with the same email.
+     */
+    suspend fun adminDeleteUserAccountCompletely(
+        targetUser: UserAccount,
+        reason: String
+    ): Result<Unit> {
+        return try {
+            val adminUid = requireUserId()
+            require(targetUser.roleEnum != UserRole.ADMIN) { "Administrator accounts cannot be deleted." }
+            val archiveId = safeDocId("del")
+            val archivePayload = mapOf(
+                "originalUid" to targetUser.uid,
+                "email" to targetUser.email,
+                "fullName" to targetUser.fullName.ifBlank { "Member" },
+                "role" to targetUser.role,
+                "phoneNumber" to targetUser.phoneNumber?.takeIf { it.isNotBlank() },
+                "city" to targetUser.city?.takeIf { it.isNotBlank() },
+                "address" to targetUser.address?.takeIf { it.isNotBlank() },
+                "courseInterest" to targetUser.courseInterest?.takeIf { it.isNotBlank() },
+                "subjectExpertise" to targetUser.subjectExpertise?.takeIf { it.isNotBlank() },
+                "deletedByUid" to adminUid,
+                "deletedReason" to reason.trim().ifBlank { "Removed by Administrator" }.take(500),
+                "deletedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+
+            db.collection("deleted_accounts").document(archiveId).set(archivePayload).await()
+
+            // Remove completely from active collections so user can register again
+            db.collection("users").document(targetUser.uid).delete().await()
+            if (targetUser.email.isNotBlank()) {
+                val hash = emailHashKey(targetUser.email)
+                runCatching { db.collection("email_registry").document(hash).delete().await() }
+            }
+            runCatching { db.collection("user_availability").document(targetUser.uid).delete().await() }
+            runCatching { db.collection("student_hour_balances").document(targetUser.uid).delete().await() }
+
+            recordAuditLog(
+                "ADMIN",
+                "USER_DELETED_COMPLETELY",
+                "deleted_accounts/$archiveId",
+                "Deleted ${targetUser.role} ${targetUser.fullName} (${targetUser.email}) — Reason: $reason"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "users/${targetUser.uid}")
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Requirement 9: Admin can convert a Student account to Teacher and vice-versa.
+     */
+    suspend fun adminConvertUserRole(
+        targetUser: UserAccount,
+        newRole: UserRole
+    ): Result<Unit> {
+        return try {
+            val adminUid = requireUserId()
+            require(newRole == UserRole.TEACHER || newRole == UserRole.STUDENT) { "Role conversion must be between TEACHER and STUDENT." }
+            require(targetUser.roleEnum != UserRole.ADMIN) { "Cannot convert Admin role." }
+
+            val updates = mutableMapOf<String, Any>(
+                "role" to newRole.name,
+                "canScheduleSessions" to (newRole == UserRole.TEACHER && targetUser.canScheduleSessions),
+                "canEditStudentProfiles" to false,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("users").document(targetUser.uid).update(updates).await()
+
+            if (targetUser.email.isNotBlank()) {
+                val regRef = db.collection("email_registry").document(emailHashKey(targetUser.email))
+                if (regRef.get().await().exists()) {
+                    regRef.update(
+                        mapOf(
+                            "uid" to targetUser.uid,
+                            "role" to newRole.name,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+
+            if (newRole == UserRole.STUDENT) {
+                val balRef = db.collection("student_hour_balances").document(targetUser.uid)
+                if (!balRef.get().await().exists()) {
+                    balRef.set(
+                        mapOf(
+                            "studentId" to targetUser.uid,
+                            "studentName" to targetUser.fullName,
+                            "creditedMinutes" to 0L,
+                            "scheduledMinutes" to 0L,
+                            "pairedTeacherIds" to emptyList<String>(),
+                            "updatedByUid" to adminUid,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+
+            createNotification(
+                recipientUid = targetUser.uid,
+                title = "Account Role Converted",
+                message = "Administrator converted your account role to ${newRole.name}.",
+                eventType = "ROLE_CONVERTED",
+                relatedEntityId = targetUser.uid
+            )
+            recordAuditLog(
+                "ADMIN",
+                "USER_ROLE_CONVERTED",
+                "users/${targetUser.uid}",
+                "Converted ${targetUser.fullName} from ${targetUser.role} to ${newRole.name}"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "users/${targetUser.uid}")
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Requirement 14 & 19: Admin can manage per-user app features for Teachers and Students.
+     */
+    suspend fun adminManageUserFeatures(
+        targetUid: String,
+        targetName: String,
+        canScheduleSessions: Boolean,
+        canEditStudentProfiles: Boolean,
+        canUseChat: Boolean,
+        canUploadHomework: Boolean,
+        canRequestSessions: Boolean
+    ): Result<Unit> {
+        return try {
+            requireUserId()
+            db.collection("users").document(targetUid).update(
+                mapOf(
+                    "canScheduleSessions" to canScheduleSessions,
+                    "canEditStudentProfiles" to canEditStudentProfiles,
+                    "canUseChat" to canUseChat,
+                    "canUploadHomework" to canUploadHomework,
+                    "canRequestSessions" to canRequestSessions,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            recordAuditLog(
+                "ADMIN",
+                "USER_FEATURES_UPDATED",
+                "users/$targetUid",
+                "Updated feature permissions for $targetName (schedule=$canScheduleSessions, editStudents=$canEditStudentProfiles, chat=$canUseChat, hw=$canUploadHomework, reqSession=$canRequestSessions)"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "users/$targetUid")
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Requirement 13: Only Admin can manually override/manipulate Teacher ratings out of 5.0.
+     */
+    suspend fun adminOverrideTeacherRating(
+        teacherUid: String,
+        teacherName: String,
+        ratingOutOf5: Double
+    ): Result<Unit> {
+        return try {
+            requireUserId()
+            val tenths = (ratingOutOf5 * 10.0).toLong().coerceIn(10L, 50L)
+            db.collection("users").document(teacherUid).update(
+                mapOf(
+                    "adminRatingOverrideTenths" to tenths,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            recordAuditLog(
+                "ADMIN",
+                "TEACHER_RATING_OVERRIDDEN",
+                "users/$teacherUid",
+                "Set rating override for $teacherName to ${tenths / 10.0} / 5.0"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "users/$teacherUid")
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Requirement 21: Admin can reset password / authentication verification for other users.
+     */
+    suspend fun adminResetUserPasswordAndOtp(
+        targetUser: UserAccount,
+        emailStatus: String = "NOT_CONFIGURED"
+    ): Result<Unit> {
+        return try {
+            requireUserId()
+            db.collection("users").document(targetUser.uid).update(
+                mapOf(
+                    "emailOtpVerified" to false,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            createNotification(
+                recipientUid = targetUser.uid,
+                title = "Password & Security Verification Reset",
+                message = "Administrator initiated a password and OTP security verification reset for your account (${targetUser.email}).",
+                eventType = "SECURITY_RESET",
+                relatedEntityId = targetUser.uid,
+                emailStatus = emailStatus
+            )
+            recordAuditLog(
+                "ADMIN",
+                "USER_PASSWORD_OTP_RESET",
+                "users/${targetUser.uid}",
+                "Initiated password & OTP reset for ${targetUser.fullName} (${targetUser.email})"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "users/${targetUser.uid}")
             Result.failure(e)
         }
     }
@@ -384,6 +886,7 @@ class OctaveRepository(
             val eventType = when (newStatus) {
                 "ACTIVE" -> "ACCOUNT_APPROVED"
                 "REJECTED" -> "ACCOUNT_REJECTED"
+                "SUSPENDED" -> "ACCOUNT_SUSPENDED"
                 else -> "ACCOUNT_STATUS_CHANGED"
             }
             createNotification(
@@ -430,7 +933,7 @@ class OctaveRepository(
     }
 
     // ---------------------------------------------------------
-    // Student Hour Credits & Balances (Admin-Only Credits)
+    // Student Hour Credits & Removals (Requirement 7)
     // ---------------------------------------------------------
     fun observeStudentHourBalances(role: UserRole, uid: String): Flow<List<StudentHourBalance>> = flow {
         requireUserId()
@@ -446,6 +949,9 @@ class OctaveRepository(
         )
     }
 
+    /**
+     * Requirement 7: Admin has option to credit (+) or remove (-) hours in student account.
+     */
     suspend fun adminCreditStudentHours(
         studentId: String,
         studentName: String,
@@ -456,7 +962,7 @@ class OctaveRepository(
     ): Result<Unit> {
         return try {
             val adminUid = requireUserId()
-            require(addMinutes != 0L) { "Please enter non-zero hours to credit." }
+            require(addMinutes != 0L) { "Please enter a non-zero number of hours to credit or remove." }
             val ref = db.collection("student_hour_balances").document(studentId)
             val snap = ref.get().await()
             val newCredited: Long
@@ -476,7 +982,7 @@ class OctaveRepository(
                     )
                 ).await()
             } else {
-                newCredited = addMinutes.coerceIn(0L, 600000L)
+                newCredited = addMinutes.coerceAtLeast(0L).coerceIn(0L, 600000L)
                 ref.set(
                     mapOf(
                         "studentId" to studentId,
@@ -490,20 +996,21 @@ class OctaveRepository(
                     )
                 ).await()
             }
+            val actionVerb = if (addMinutes > 0L) "Credited" else "Deducted"
             createNotification(
                 recipientUid = studentId,
-                title = "Study Hours Credited",
-                message = "Administrator updated your credited study balance to ${newCredited / 60.0} hour(s).",
-                eventType = "HOURS_CREDITED",
+                title = "Study Hours $actionVerb",
+                message = "Administrator ${actionVerb.lowercase()} ${formatMinutesAsHours(kotlin.math.abs(addMinutes))} on your account. Total credited balance: ${formatMinutesAsHours(newCredited)}.",
+                eventType = if (addMinutes > 0L) "HOURS_CREDITED" else "HOURS_REMOVED",
                 relatedEntityId = studentId,
                 emailStatus = emailStatus,
                 emailError = emailError
             )
             recordAuditLog(
                 "ADMIN",
-                "STUDENT_HOURS_CREDITED",
+                if (addMinutes > 0L) "STUDENT_HOURS_CREDITED" else "STUDENT_HOURS_REMOVED",
                 "student_hour_balances/$studentId",
-                "Updated $studentName credited balance by ${addMinutes / 60.0}h (total ${newCredited / 60.0}h)"
+                "$actionVerb ${addMinutes / 60.0}h for $studentName (total ${newCredited / 60.0}h)"
             )
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -748,8 +1255,8 @@ class OctaveRepository(
                 ).await()
             }
 
-            // Sync pairedUids on user_availability docs if they exist
-            syncAvailabilityPairing(teacherId, studentId)
+            // Sync pairedUids on user profiles and user_availability docs
+            syncUserAndAvailabilityPairing(teacherId, studentId)
 
             createNotification(
                 recipientUid = teacherId,
@@ -782,8 +1289,26 @@ class OctaveRepository(
         }
     }
 
-    private suspend fun syncAvailabilityPairing(teacherId: String, studentId: String) {
+    private suspend fun syncUserAndAvailabilityPairing(teacherId: String, studentId: String) {
         try {
+            val tUserRef = db.collection("users").document(teacherId)
+            if (tUserRef.get().await().exists()) {
+                tUserRef.update(
+                    mapOf(
+                        "pairedUids" to FieldValue.arrayUnion(studentId),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            val sUserRef = db.collection("users").document(studentId)
+            if (sUserRef.get().await().exists()) {
+                sUserRef.update(
+                    mapOf(
+                        "pairedUids" to FieldValue.arrayUnion(teacherId),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
             val tRef = db.collection("user_availability").document(teacherId)
             if (tRef.get().await().exists()) {
                 tRef.update(

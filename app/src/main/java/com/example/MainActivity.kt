@@ -174,8 +174,21 @@ private fun AuthenticatedOctaveApp(
                     onDismissError = { viewModel.dismissErrorBanner() },
                     onSendOtp = { viewModel.sendRegistrationOtp() },
                     onVerifyOtp = { code -> viewModel.verifyRegistrationOtp(code) },
-                    onSubmitRegistration = { role, name, parent, interest, expertise, bio ->
-                        viewModel.submitRegistration(role, name, parent, interest, expertise, bio)
+                    onSubmitRegistration = { role, name, parent, interest, expertise, bio, phone, address, city, sharePhone, tz, photoBase64 ->
+                        viewModel.submitRegistration(
+                            role = role,
+                            fullName = name,
+                            parentEmail = parent,
+                            courseInterest = interest,
+                            subjectExpertise = expertise,
+                            bio = bio,
+                            phoneNumber = phone,
+                            address = address,
+                            city = city,
+                            sharePhoneWithStudents = sharePhone,
+                            preferredTimeZone = tz,
+                            photoBase64 = photoBase64
+                        )
                     },
                     onSignOut = handleSignOut
                 )
